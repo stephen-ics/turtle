@@ -3051,6 +3051,57 @@ keybind: Keybinds = .{},
 /// The default value is `16-bit`.
 @"osc-color-report-format": OSCColorReportFormat = .@"16-bit",
 
+/// Tint the background of a terminal according to the status reported by
+/// the program running in it. This makes it easy to see at a glance which
+/// split is finished and which one is waiting on you.
+///
+/// Programs report their status with the Program Status Protocol (OSC 7501).
+/// For example, this marks the terminal as waiting on the user:
+///
+/// ```
+/// printf '\e]7501;state=blocked\e\\'
+/// ```
+///
+/// The states and the default background for each are:
+///
+///   * `working` - no change, unless `program-status-working-background`
+///     is set
+///
+///   * `done` - tinted green
+///
+///   * `blocked` (waiting on the user) - tinted amber
+///
+///   * `error` - tinted red
+///
+///   * `idle`, `clear` - back to the normal background
+///
+/// The default tints are a blend of the normal background with the color
+/// above, so they work with both light and dark themes. Each one can be
+/// replaced with an exact color using the `program-status-*-background`
+/// options.
+///
+/// The tint stays until the program reports another status. Only the most
+/// recent report is used, and the tint replaces any background set with
+/// OSC 11.
+@"program-status-background": bool = true,
+
+/// The background color to use when the program in a terminal reports that
+/// it is working. If this is not set, the background doesn't change while
+/// working. See `program-status-background`.
+@"program-status-working-background": ?Color = null,
+
+/// The background color to use when the program in a terminal reports that
+/// it is done. See `program-status-background`.
+@"program-status-done-background": ?Color = null,
+
+/// The background color to use when the program in a terminal reports that
+/// it is blocked waiting on the user. See `program-status-background`.
+@"program-status-blocked-background": ?Color = null,
+
+/// The background color to use when the program in a terminal reports an
+/// error. See `program-status-background`.
+@"program-status-error-background": ?Color = null,
+
 /// If true, allows the "KAM" mode (ANSI mode 2) to be used within
 /// the terminal. KAM disables keyboard input at the request of the
 /// application. This is not a common feature and is not recommended

@@ -48,6 +48,9 @@ pub const StreamHandler = struct {
     /// The color reporting format for OSC requests.
     osc_color_report_format: configpkg.Config.OSCColorReportFormat,
 
+    /// The background colors to use for program status reports (OSC 7501).
+    program_status_background: ProgramStatusBackground,
+
     /// The clipboard write access configuration.
     clipboard_write: configpkg.ClipboardAccess,
 
@@ -121,6 +124,7 @@ pub const StreamHandler = struct {
     /// Change the configuration for this handler.
     pub fn changeConfig(self: *StreamHandler, config: *termio.DerivedConfig) void {
         self.osc_color_report_format = config.osc_color_report_format;
+        self.program_status_background = config.program_status_background;
         self.clipboard_write = config.clipboard_write;
         self.clipboard_write_limit = config.clipboard_write_limit;
         self.enquiry_response = config.enquiry_response;
@@ -388,8 +392,9 @@ pub const StreamHandler = struct {
             .title_pop,
             .kitty_dnd,
             .osc_unknown,
-            .program_status,
             => {},
+
+            .program_status => self.programStatus(value),
         }
     }
 
@@ -1955,6 +1960,142 @@ pub const StreamHandler = struct {
     fn progressReport(self: *StreamHandler, report: terminal.osc.Command.ProgressReport) void {
         self.surfaceMessageWriter(.{ .progress_report = report });
     }
+
+    /// Tint the background according to a program status report (OSC 7501).
+    ///
+    /// We only use the state of the most recent report and ignore its id,
+    /// so programs reporting under different ids replace each other.
+    fn programStatus(
+        self: *StreamHandler,
+        cmd: terminal.osc.Command.ProgramStatus,
+    ) void {
+        const report = switch (cmd) {
+            .report => |v| v,
+
+            // We don't answer queries. Programs are allowed to send reports
+            // without asking first.
+            .query => return,
+        };
+
+        if (!self.program_status_background.enabled) return;
+
+        const target: terminal.osc.color.Target = .{ .dynamic = .background };
+        const color = self.program_status_background.color(
+            report.state,
+            self.terminal.colors.background.default,
+        ) orelse {
+            // Back to the normal background.
+            self.terminal.colors.background.reset();
+            if (self.terminal.colors.background.default) |c| {
+                self.surfaceMessageWriter(.{ .color_change = .{
+                    .target = target,
+                    .color = c,
+                } });
+            }
+            return;
+        };
+
+        self.terminal.colors.background.set(color);
+        self.surfaceMessageWriter(.{ .color_change = .{
+            .target = target,
+            .color = color,
+        } });
+    }
+
+    /// The background colors used for program status reports (OSC 7501).
+    /// See the `program-status-background` configuration.
+    pub const ProgramStatusBackground = struct {
+        enabled: bool,
+        working: ?terminal.color.RGB,
+        done: ?terminal.color.RGB,
+        blocked: ?terminal.color.RGB,
+        @"error": ?terminal.color.RGB,
+
+        /// How much of the status color is mixed into the normal background
+        /// for the default tints.
+        const tint_amount = 0.18;
+
+        const tint_done: terminal.color.RGB = .{ .r = 0x22, .g = 0xC5, .b = 0x5E };
+        const tint_blocked: terminal.color.RGB = .{ .r = 0xF5, .g = 0x9E, .b = 0x0B };
+        const tint_error: terminal.color.RGB = .{ .r = 0xEF, .g = 0x44, .b = 0x44 };
+
+        pub fn init(config: *const configpkg.Config) ProgramStatusBackground {
+            return .{
+                .enabled = config.@"program-status-background",
+                .working = if (config.@"program-status-working-background") |c| c.toTerminalRGB() else null,
+                .done = if (config.@"program-status-done-background") |c| c.toTerminalRGB() else null,
+                .blocked = if (config.@"program-status-blocked-background") |c| c.toTerminalRGB() else null,
+                .@"error" = if (config.@"program-status-error-background") |c| c.toTerminalRGB() else null,
+            };
+        }
+
+        /// The background to use for a state, or null to use the normal
+        /// background. `default` is the normal background, which the
+        /// default tints are blended with.
+        pub fn color(
+            self: ProgramStatusBackground,
+            state: terminal.osc.Command.ProgramStatus.State,
+            default: ?terminal.color.RGB,
+        ) ?terminal.color.RGB {
+            return switch (state) {
+                .idle, .clear => null,
+                .working => self.working,
+                .done => self.done orelse tint(default, tint_done),
+                .blocked => self.blocked orelse tint(default, tint_blocked),
+                .@"error" => self.@"error" orelse tint(default, tint_error),
+            };
+        }
+
+        /// Blend a status color into the normal background. Without a
+        /// normal background there is nothing to blend with, so there is
+        /// no tint.
+        fn tint(default: ?terminal.color.RGB, status: terminal.color.RGB) ?terminal.color.RGB {
+            const base = default orelse return null;
+            return .{
+                .r = mix(base.r, status.r),
+                .g = mix(base.g, status.g),
+                .b = mix(base.b, status.b),
+            };
+        }
+
+        fn mix(base: u8, status: u8) u8 {
+            const base_f: f32 = @floatFromInt(base);
+            const status_f: f32 = @floatFromInt(status);
+            return @intFromFloat(@round(base_f + ((status_f - base_f) * tint_amount)));
+        }
+
+        test "default tints blend with the normal background" {
+            const testing = std.testing;
+            const bg: ProgramStatusBackground = .{
+                .enabled = true,
+                .working = null,
+                .done = null,
+                .blocked = .{ .r = 1, .g = 2, .b = 3 },
+                .@"error" = null,
+            };
+            const black: terminal.color.RGB = .{};
+
+            // States that never tint
+            try testing.expect(bg.color(.idle, black) == null);
+            try testing.expect(bg.color(.clear, black) == null);
+            try testing.expect(bg.color(.working, black) == null);
+
+            // Default tint: 18% of the status color over black
+            try testing.expectEqual(
+                terminal.color.RGB{ .r = 6, .g = 35, .b = 17 },
+                bg.color(.done, black).?,
+            );
+
+            // An exact color always wins
+            try testing.expectEqual(
+                terminal.color.RGB{ .r = 1, .g = 2, .b = 3 },
+                bg.color(.blocked, black).?,
+            );
+
+            // Nothing to blend with
+            try testing.expect(bg.color(.@"error", null) == null);
+        }
+    };
 };
 
 /// Returns the raw (percent-decoded) host of an OSC 7 URI.

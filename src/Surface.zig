@@ -273,6 +273,11 @@ const Mouse = struct {
     /// Turtle: true if the pointer is over the corner label or its menu.
     over_label: bool = false,
 
+    /// Turtle: true while the left button is down from a press on a media
+    /// thumbnail, and true while the pointer is over one.
+    media_press: bool = false,
+    over_media: bool = false,
+
     /// Return the left-click pin only if it still belongs to the active screen.
     fn activeLeftClickPin(self: *const Mouse, screens: *const terminal.ScreenSet) ?*terminal.Pin {
         return self.selection_gesture.validatedLeftClickPin(screens);
@@ -1168,15 +1173,24 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
             // Turtle: a notification titled `turtle-media` names a file to
             // show next to this terminal. It is not a notification to the
             // user, so the notification setting and rate limit don't apply.
-            if (std.mem.eql(
-                u8,
-                std.mem.sliceTo(&notification.title, 0),
-                media_notification_title,
-            )) {
+            // The terminal thread retitles it when it has already drawn the
+            // file as a thumbnail, and the app then only remembers it.
+            const media_title = std.mem.sliceTo(&notification.title, 0);
+            const media_mode: ?apprt.action.ShowMedia.Mode =
+                if (std.mem.eql(u8, media_title, rendererpkg.State.Media.notification_title))
+                    .tray
+                else if (std.mem.eql(u8, media_title, rendererpkg.State.Media.inline_notification_title))
+                    .@"inline"
+                else
+                    null;
+            if (media_mode) |mode| {
                 _ = try self.rt_app.performAction(
                     .{ .surface = self },
                     .show_media,
-                    .{ .path = std.mem.sliceTo(&notification.body, 0) },
+                    .{
+                        .path = std.mem.sliceTo(&notification.body, 0),
+                        .mode = mode,
+                    },
                 );
                 return;
             }
@@ -3986,6 +4000,7 @@ pub fn mouseButtonCallback(
 
     // Turtle: clicks on the corner label and its menu are ours.
     if (self.labelMouseButton(action, button)) return true;
+    if (self.mediaMouseButton(action, button)) return true;
 
     // This is set to true if the terminal is allowed to capture the shift
     // modifier. Note we can do this more efficiently probably with less
@@ -4774,6 +4789,7 @@ pub fn cursorPosCallback(
 
     // Turtle: over the corner label and its menu the pointer is ours.
     if (try self.labelMouseMove(pos_vp, pos.x < 0 or pos.y < 0)) return;
+    if (try self.mediaMouseMove(pos_vp, pos.x < 0 or pos.y < 0)) return;
 
     // We always reset the over link status because it will be reprocessed
     // below. But we need the old value to know if we need to undo mouse
@@ -5100,6 +5116,109 @@ fn labelMouseMove(
 
     if (over != self.mouse.over_label) {
         self.mouse.over_label = over;
+        _ = try self.rt_app.performAction(
+            .{ .surface = self },
+            .mouse_shape,
+            if (over) .pointer else self.io.terminal.mouse_shape,
+        );
+    }
+
+    return over;
+}
+
+/// Turtle: the file behind the media thumbnail at a viewport cell, if
+/// there is one there. The result points into the renderer state.
+///
+/// Precondition: the render_state mutex must be held.
+fn mediaAt(self: *Surface, pos_vp: terminal.point.Coordinate) ?[]const u8 {
+    const t = self.renderer_state.terminal;
+    const screen = t.screens.active;
+    const storage = &screen.kitty_images;
+    if (storage.placements.count() == 0) return null;
+
+    const cell = screen.pages.pin(.{ .viewport = .{
+        .x = pos_vp.x,
+        .y = pos_vp.y,
+    } }) orelse return null;
+
+    var it = storage.placements.iterator();
+    while (it.next()) |entry| {
+        const id = entry.key_ptr.image_id;
+        const path = self.renderer_state.media.pathFor(id) orelse continue;
+        const img = storage.imageById(id) orelse continue;
+        const rect = entry.value_ptr.rect(img, t) orelse continue;
+        if (rect.contains(cell)) return path;
+    }
+    return null;
+}
+
+/// Turtle: handle a click on a media thumbnail, which opens its file.
+/// Returns true if the event was a click on one and must go no further.
+fn mediaMouseButton(
+    self: *Surface,
+    action: input.MouseButtonState,
+    button: input.MouseButton,
+) bool {
+    if (button != .left) return false;
+
+    // A release is only ours if its press was.
+    if (action == .release and !self.mouse.media_press) return false;
+
+    const pos = self.rt_surface.getCursorPos() catch return false;
+    const pos_vp = self.posToViewport(pos.x, pos.y);
+
+    var buf: [256]u8 = undefined;
+    const path: ?[:0]const u8 = path: {
+        if (pos.x < 0 or pos.y < 0) break :path null;
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        const found = self.mediaAt(pos_vp) orelse break :path null;
+        break :path std.fmt.bufPrintSentinel(&buf, "{s}", .{found}, 0) catch null;
+    };
+
+    switch (action) {
+        .press => {
+            if (path == null) return false;
+            self.mouse.media_press = true;
+        },
+
+        // Open it if the button comes up over a thumbnail too.
+        .release => {
+            self.mouse.media_press = false;
+            if (path) |p| {
+                _ = self.rt_app.performAction(
+                    .{ .surface = self },
+                    .show_media,
+                    .{ .path = p, .mode = .open },
+                ) catch |err| {
+                    log.warn("failed to open media err={}", .{err});
+                };
+            }
+        },
+    }
+    return true;
+}
+
+/// Turtle: show a pointing hand over a media thumbnail. Returns true if
+/// the pointer is over one, in which case the move must go no further.
+fn mediaMouseMove(
+    self: *Surface,
+    pos_vp: terminal.point.Coordinate,
+    outside: bool,
+) !bool {
+    // A drag that began somewhere else, such as a selection, isn't ours.
+    const left = self.mouse.click_state[@intCast(@backingInt(input.MouseButton.left))];
+    const ours = !outside and (left != .press or self.mouse.media_press);
+
+    const over = over: {
+        if (!ours) break :over false;
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        break :over self.mediaAt(pos_vp) != null;
+    };
+
+    if (over != self.mouse.over_media) {
+        self.mouse.over_media = over;
         _ = try self.rt_app.performAction(
             .{ .surface = self },
             .mouse_shape,
@@ -6840,12 +6959,6 @@ fn completeKittyClipboardRead(
         .data = try aw.toOwnedSlice(),
     } }, .unlocked);
 }
-
-/// The title of a desktop notification (OSC 9, OSC 777) that names a file
-/// to show next to the terminal rather than being shown to the user. The
-/// body is the absolute path of the file, at most 255 bytes, or empty to
-/// clear what is shown.
-pub const media_notification_title = "turtle-media";
 
 fn showDesktopNotification(self: *Surface, title: [:0]const u8, body: [:0]const u8) !void {
     // Wyhash is used to hash the contents of the desktop notification to limit

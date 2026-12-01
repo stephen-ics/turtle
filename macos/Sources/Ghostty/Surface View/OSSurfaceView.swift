@@ -99,12 +99,16 @@ extension Ghostty {
 
         /// Turtle: show the file at `path` next to this terminal. An HTML file
         /// opens as the widget in the panel beside it, and anything else goes
-        /// in the media tray. An empty path clears both. Anything that isn't
-        /// a readable file is ignored, since the path comes from whatever
-        /// runs in the terminal.
-        func showMedia(path: String) {
+        /// in the media tray. An empty path clears the tray and the widget.
+        /// Anything that isn't a readable file is ignored, since the path
+        /// comes from whatever runs in the terminal.
+        ///
+        /// `inTray` is false for a file the terminal already drew as a
+        /// thumbnail in its text. It is remembered, so Quick Look can step
+        /// through it, but gets no thumbnail of its own.
+        func showMedia(path: String, inTray: Bool = true) {
             guard !path.isEmpty else {
-                media = []
+                media.removeAll { $0.inTray }
                 widget = nil
                 return
             }
@@ -124,10 +128,22 @@ extension Ghostty {
 
             // Showing a file again moves it to the front instead of repeating it.
             media.removeAll { $0.url == url }
-            media.append(MediaItem(url: url))
+            media.append(MediaItem(url: url, inTray: inTray))
             if media.count > Self.mediaLimit {
                 media.removeFirst(media.count - Self.mediaLimit)
             }
+        }
+
+        /// Turtle: open the file at `path` in Quick Look, among the rest of
+        /// this surface's media. This is what a click on a thumbnail in the
+        /// terminal does.
+        func openMedia(path: String) {
+            let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            if !media.contains(where: { $0.url == url }) {
+                showMedia(path: path, inTray: false)
+            }
+            guard let item = media.first(where: { $0.url == url }) else { return }
+            MediaPreview.shared.show(media, selecting: item)
         }
 
         /// Turtle: close the widget panel.

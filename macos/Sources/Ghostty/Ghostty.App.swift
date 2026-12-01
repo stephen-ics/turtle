@@ -1636,8 +1636,16 @@ extension Ghostty {
                 guard let surface = target.target.surface else { return }
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
                 guard let path = String(cString: v.path, encoding: .utf8) else { return }
+                let mode = v.mode
                 DispatchQueue.main.async {
-                    surfaceView.showMedia(path: path)
+                    switch mode {
+                    case GHOSTTY_SHOW_MEDIA_INLINE:
+                        surfaceView.showMedia(path: path, inTray: false)
+                    case GHOSTTY_SHOW_MEDIA_OPEN:
+                        surfaceView.openMedia(path: path)
+                    default:
+                        surfaceView.showMedia(path: path)
+                    }
                 }
 
             default:

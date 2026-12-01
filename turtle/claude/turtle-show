@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-# Show files next to a Turtle terminal.
+# Show files in a Turtle terminal.
 #
-# An image, a video, or anything else Quick Look can open becomes a
-# thumbnail in the top right corner of the split. Clicking it opens the file
-# full size. An HTML file opens as a widget: a live page in a panel beside
-# the terminal, which reloads whenever the file changes.
+# An image, a video, or anything else Quick Look can open becomes a small
+# thumbnail in the terminal, at the right end of the line that asked for
+# it. It scrolls with the text, and clicking it opens the file full size.
+# An HTML file opens as a widget: a live page in a panel beside the
+# terminal, which reloads whenever the file changes.
 #
 #   turtle-show <file>...
 #       Show the files.
 #
 #   turtle-show --clear
-#       Remove the thumbnails and close the widget.
+#       Close the widget.
 #
 #   turtle-show --hook
 #       For a Claude Code PostToolUse hook (see hooks.json): show every image
@@ -18,9 +19,8 @@
 #       screenshot it took. The hook's JSON is read from standard input.
 #
 #   turtle-show --hook-end
-#       For a Claude Code SessionStart or SessionEnd hook: remove the
-#       thumbnails and the widget, and at the end delete the session's saved
-#       screenshots.
+#       For a Claude Code SessionStart or SessionEnd hook: close the
+#       widget, and delete saved screenshots that are a few days old.
 #
 # From a shell or script with a terminal, this sends the request to it.
 # Without one, as when Claude Code runs it, the request goes to the terminal
@@ -36,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 # Turtle takes a path of at most 255 bytes. Claude Code only passes on
 # printable text. A path that is longer or has other characters in it is
@@ -74,8 +75,71 @@ def sendable(path, session="shared"):
     return link
 
 
-def sequence(path):
-    return "\033]777;notify;turtle-media;%s\a" % path
+def sequence(body):
+    return "\033]777;notify;turtle-media;%s\a" % body
+
+
+IMAGE_EXTENSIONS = (
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".tif", ".tiff", ".bmp",
+)
+
+# The longest side of a thumbnail, in pixels. Turtle draws it two rows tall.
+THUMBNAIL_SIZE = 192
+
+
+def thumbnail(path, session):
+    """Make a small PNG of a file for Turtle to draw in the terminal, and
+    return where it is. None if no picture of the file could be made."""
+    real = os.path.realpath(path)
+    try:
+        stamp = "%s:%d" % (real, os.stat(real).st_mtime_ns)
+    except OSError:
+        return None
+    directory = cache_dir(session)
+    target = os.path.join(directory, hashlib.sha1(stamp.encode()).hexdigest()[:16] + ".thumb.png")
+    if os.path.isfile(target):
+        return target
+
+    try:
+        if real.lower().endswith(IMAGE_EXTENSIONS):
+            subprocess.run(
+                ["sips", "-Z", str(THUMBNAIL_SIZE), "-s", "format", "png", real, "--out", target],
+                capture_output=True, timeout=10, check=True,
+            )
+        else:
+            # Quick Look makes a picture of most other things: a frame of a
+            # video, the first page of a document.
+            with tempfile.TemporaryDirectory(dir=directory) as scratch:
+                subprocess.run(
+                    ["qlmanage", "-t", "-s", str(THUMBNAIL_SIZE), "-o", scratch, real],
+                    capture_output=True, timeout=10, check=True,
+                )
+                made = os.path.join(scratch, os.path.basename(real) + ".png")
+                if not os.path.isfile(made):
+                    return None
+                os.replace(made, target)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return target if os.path.isfile(target) else None
+
+
+def request(path, session="shared", anchors=()):
+    """What to send Turtle to show a file. With a thumbnail it is drawn in
+    the terminal, on the nearest row above the cursor that has one of the
+    anchor texts. Without one, and for a widget, Turtle shows the file
+    itself next to the terminal."""
+    full = sendable(path, session)
+    if path.lower().endswith((".html", ".htm")):
+        return full
+    thumb = thumbnail(path, session)
+    if thumb is None or not SAFE_PATH.match(thumb):
+        return full
+    parts = ["thumb=" + thumb, "full=" + full]
+    for anchor in anchors:
+        anchor = re.sub(r"[^A-Za-z0-9 _.()-]", "", anchor)[:40]
+        if anchor.strip():
+            parts.append("anchor=" + anchor)
+    return "|".join(parts)
 
 
 def parent_terminal():
@@ -98,8 +162,8 @@ def parent_terminal():
     return None
 
 
-def send_direct(paths):
-    data = "".join(sequence(p) for p in paths)
+def send_direct(bodies):
+    data = "".join(sequence(b) for b in bodies)
     if sys.stdout.isatty():
         sys.stdout.write(data)
         sys.stdout.flush()
@@ -112,9 +176,9 @@ def send_direct(paths):
     return True
 
 
-def send_from_hook(paths):
-    if paths:
-        print(json.dumps({"terminalSequence": "".join(sequence(p) for p in paths)}))
+def send_from_hook(bodies):
+    if bodies:
+        print(json.dumps({"terminalSequence": "".join(sequence(b) for b in bodies)}))
 
 
 def images_in(value, found):
@@ -136,12 +200,26 @@ def images_in(value, found):
             images_in(item, found)
 
 
+def tool_anchors(tool):
+    """Text Claude Code prints on the line of a tool call, to tie the
+    thumbnail to that line. Runs of reads and searches fold into one line
+    such as "Read 2 files, ran 1 shell command", and other calls get a line
+    of their own that names the tool."""
+    if tool == "Read":
+        return ["read", "reading"]
+    if tool.startswith("mcp__"):
+        parts = tool.split("__")
+        return [parts[-1], parts[1]] if len(parts) >= 3 else [tool]
+    return [tool]
+
+
 def hook():
     try:
         event = json.load(sys.stdin)
     except ValueError:
         return
     session = str(event.get("session_id") or "shared")
+    tool = str(event.get("tool_name") or "")
     tool_input = event.get("tool_input") or {}
     response = event.get("tool_response")
 
@@ -149,15 +227,16 @@ def hook():
     images_in(response, found)
     if not found:
         return
+    anchors = tool_anchors(tool)
 
     # An image Claude read from disk is shown from where it is, at full size.
     # Claude Code hands the hook a copy that may have been scaled down.
     path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
-    if event.get("tool_name") == "Read" and isinstance(path, str) and os.path.isfile(path):
-        send_from_hook([sendable(path, session)])
+    if tool == "Read" and isinstance(path, str) and os.path.isfile(path):
+        send_from_hook([request(path, session, anchors)])
         return
 
-    paths = []
+    bodies = []
     tool_use = re.sub(r"[^A-Za-z0-9_-]", "", str(event.get("tool_use_id") or "tool"))[-24:]
     for index, (media_type, data) in enumerate(found[:8]):
         extension = EXTENSIONS.get(media_type)
@@ -170,22 +249,33 @@ def hook():
         target = os.path.join(cache_dir(session), "%s-%d.%s" % (tool_use, index, extension))
         with open(target, "wb") as file:
             file.write(content)
-        paths.append(target)
-    send_from_hook(paths)
+        bodies.append(request(target, session, anchors))
+    send_from_hook(bodies)
+
+
+# How long saved screenshots and thumbnails are kept, in seconds. They stay
+# after their session so that a thumbnail still in the scrollback opens.
+CACHE_LIFETIME = 3 * 24 * 60 * 60
+
+
+def prune_cache():
+    root = os.path.join(tempfile.gettempdir(), "turtle-media")
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return
+    oldest = time.time() - CACHE_LIFETIME
+    for name in names:
+        path = os.path.join(root, name)
+        try:
+            if os.path.isdir(path) and os.stat(path).st_mtime < oldest:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def hook_end():
-    try:
-        event = json.load(sys.stdin)
-    except ValueError:
-        event = {}
-    if event.get("hook_event_name") == "SessionEnd":
-        session = re.sub(r"[^A-Za-z0-9-]", "", str(event.get("session_id") or ""))
-        if session:
-            shutil.rmtree(
-                os.path.join(tempfile.gettempdir(), "turtle-media", session),
-                ignore_errors=True,
-            )
+    prune_cache()
     # Claude Code drops what a SessionStart hook asks it to send, because
     # its screen isn't up yet, so go to the terminal itself when possible.
     if not send_direct([""]):
@@ -217,13 +307,17 @@ def main(args):
     elif args[0] == "--clear":
         send_direct([""])
     else:
-        paths = []
+        # At a shell prompt the thumbnail goes by the command itself. When
+        # Claude Code runs this there is no terminal on standard output,
+        # and the thumbnail goes by the line of the shell tool call.
+        anchors = () if sys.stdout.isatty() else ("turtle-show", "bash(", "ran", "running")
+        bodies = []
         for arg in args:
             if not os.path.isfile(arg):
                 print("turtle-show: no such file: %s" % arg, file=sys.stderr)
                 sys.exit(1)
-            paths.append(sendable(arg))
-        if not send_direct(paths):
+            bodies.append(request(arg, anchors=anchors))
+        if not send_direct(bodies):
             print("turtle-show: no terminal to send to", file=sys.stderr)
             sys.exit(1)
 

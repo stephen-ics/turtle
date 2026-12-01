@@ -205,8 +205,9 @@ pub const Action = union(Key) {
     /// Show a desktop notification.
     desktop_notification: DesktopNotification,
 
-    /// Turtle: show a file (an image, a video) to the user next to the
-    /// terminal that asked for it. An empty path clears what is shown.
+    /// Turtle: a file (an image, a video, a page) a program in a terminal
+    /// asked to show the user. See ShowMedia.Mode for what to do with it.
+    /// An empty path clears what the app shows.
     show_media: ShowMedia,
 
     /// Set the title of the target to the requested value.
@@ -879,13 +880,32 @@ pub const ShowMedia = struct {
     /// The absolute path of the file, or empty to clear what is shown.
     path: [:0]const u8,
 
+    mode: Mode = .tray,
+
+    pub const Mode = enum(c_int) {
+        /// Show the file: the app draws it itself, next to the terminal.
+        tray,
+
+        /// The terminal already drew the file as a thumbnail in its
+        /// text. The app only remembers it, to step through later.
+        @"inline",
+
+        /// The user clicked the file's thumbnail. Open it at full size.
+        open,
+
+        test "ghostty.h ShowMedia.Mode" {
+            try lib.checkGhosttyHEnum(Mode, "GHOSTTY_SHOW_MEDIA_");
+        }
+    };
+
     // Sync with: ghostty_action_show_media_s
     pub const C = extern struct {
         path: [*:0]const u8,
+        mode: Mode,
     };
 
     pub fn cval(self: ShowMedia) C {
-        return .{ .path = self.path.ptr };
+        return .{ .path = self.path.ptr, .mode = self.mode };
     }
 
     pub fn format(

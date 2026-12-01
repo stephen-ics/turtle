@@ -104,23 +104,43 @@ letters, digits and `._@+-` in it, and items that break this are left out.
 read -r kind value <"$TURTLE_EVENTS"
 ```
 
-### Images and video next to a terminal
+### Images and video in a terminal
 
-A program in a terminal can ask Turtle to show a file. Turtle keeps
-thumbnails of the newest three in the top right corner of the split, under
-the label. Clicking one opens it in Quick Look, where the arrow keys step
-through everything that split was shown. Video files play there. Hovering
-over the thumbnails brings up a button that clears them.
+A program in a terminal can ask Turtle to show a file. Turtle draws a small
+thumbnail of it in the terminal, at the right end of a line, and it scrolls
+with the text. Clicking it opens the file in Quick Look, where the arrow
+keys step through everything that split was shown. Video files play there.
 
 ```sh
-# Show a file. The path must be absolute and at most 255 bytes.
-printf '\e]777;notify;turtle-media;/tmp/chart.png\a'
-
-# Clear what is shown
-printf '\e]777;notify;turtle-media;\a'
+printf '\e]777;notify;turtle-media;thumb=/tmp/chart.thumb.png|full=/tmp/chart.png\a'
 ```
 
-This is in the macOS app only. On Linux the request is ignored.
+The request is `key=value` pairs separated by `|`:
+
+| Key      | Value                                                        |
+| -------- | ------------------------------------------------------------ |
+| `full`   | The file to open, as an absolute path of at most 255 bytes   |
+| `thumb`  | A small PNG of it to draw in the terminal                    |
+| `anchor` | Text on the line the thumbnail belongs to. May be repeated   |
+
+Without `anchor` the thumbnail goes on the line above the cursor, which for
+a command at a shell prompt is the command. With it, the thumbnail goes on
+the lowest line on screen that has one of the texts, which lets a program
+that draws its own interface say where the picture belongs.
+
+A program on the alternate screen scrolls by redrawing its lines somewhere
+else, so there the thumbnail follows its line: Turtle remembers the lines
+above it and, after each batch of output, puts the thumbnail back wherever
+that text is now, or hides it while the line is off screen. It can lose its
+line if the program rewrites the text above it, for example by rewrapping
+it after a resize.
+
+A request that is only a path, or one whose thumbnail has no line to go on,
+falls back to thumbnails stacked in the top right corner of the split.
+`turtle-media;` with nothing after it clears those.
+
+The thumbnails are drawn by the shared core. Opening a file on a click, and
+the corner fallback, are in the macOS app only.
 
 ### Widgets beside a terminal
 
@@ -186,17 +206,17 @@ own removes it.
 ### Seeing what Claude is looking at
 
 The same hooks show every image a tool call hands to Claude: a file it
-reads, a screenshot it takes through an MCP server. It appears as a
-thumbnail in the split, and clicking it shows you what Claude saw.
-`turtle-show` must be on your `PATH`, and needs `python3`.
+reads, a screenshot it takes through an MCP server. A thumbnail appears in
+the conversation at the end of the tool call's line, and clicking it shows
+you what Claude saw. `turtle-show` must be on your `PATH`, and needs
+`python3` and, for making the thumbnails, macOS.
 
 Screenshots only exist inside the conversation, so the hook saves them in
-the temporary directory and deletes them when the session ends.
+the temporary directory. They are deleted after a few days.
 
-`turtle-show <file>...` shows any file from a shell, and `turtle-show
---clear` removes the thumbnails. Claude can run it too, which is how it can
-show you a video or a chart it made: tell it so in your `CLAUDE.md`, for
-example "to show me an image or a video, run `turtle-show <file>`".
+`turtle-show <file>...` shows any file from a shell. Claude can run it too,
+which is how it shows you a video or a chart it made. The `turtle-show`
+skill below tells it so.
 
 ### Widgets from Claude
 

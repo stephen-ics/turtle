@@ -756,6 +756,9 @@ fn processOutputLocked(self: *Termio, buf: []const u8) void {
         self.terminal_stream.nextSlice(buf);
     }
 
+    // Turtle: output may have moved the text that media thumbnails follow.
+    self.terminal_stream.handler.mediaReanchor();
+
     // If our stream handling caused messages to be sent to the mailbox
     // thread, then we need to wake it up so that it processes them.
     if (self.terminal_stream.handler.termio_messaged) {

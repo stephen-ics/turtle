@@ -1875,6 +1875,13 @@ pub const StreamHandler = struct {
             return;
         }
 
+        // Turtle: and a notification titled `turtle-media` names a file to
+        // show, as a thumbnail in the terminal when possible.
+        if (std.mem.eql(u8, title, renderer.State.Media.notification_title)) {
+            self.showMedia(body);
+            return;
+        }
+
         self.surfaceMessageWriter(.{
             .desktop_notification = .init(title, body),
         });
@@ -1894,6 +1901,406 @@ pub const StreamHandler = struct {
     /// opens when it is clicked. The body is the items, in the form
     /// `value=title|value=title`.
     pub const label_menu_notification_title = "turtle-label-menu";
+
+    /// Turtle: show the file a `turtle-media` notification names.
+    ///
+    /// If the request comes with a thumbnail, it is drawn in the terminal
+    /// on the row the request anchors it to, and the surface is only told
+    /// to remember the file. Otherwise, or if that fails, the surface gets
+    /// the file to show outside the terminal.
+    fn showMedia(self: *StreamHandler, body: []const u8) void {
+        const Media = renderer.State.Media;
+        const req: Media.Request = .parse(body);
+
+        const drawn = drawn: {
+            if (req.full.len == 0 or req.thumb.len == 0) break :drawn false;
+            break :drawn self.placeMedia(&req) catch |err| {
+                log.warn("failed to draw media thumbnail err={}", .{err});
+                break :drawn false;
+            };
+        };
+
+        self.surfaceMessageWriter(.{ .desktop_notification = .init(
+            if (drawn) Media.inline_notification_title else Media.notification_title,
+            req.full,
+        ) });
+    }
+
+    /// How tall a thumbnail is drawn, in rows.
+    const media_rows = 2;
+
+    /// The placement id of a thumbnail that follows a line of text. It
+    /// has one placement, which is moved, so it needs a name.
+    const media_tracked_placement = 1;
+
+    /// Draw the thumbnail of a media request on the row it is anchored to,
+    /// against the right edge. Returns false if it has no place to go.
+    fn placeMedia(
+        self: *StreamHandler,
+        req: *const renderer.State.Media.Request,
+    ) !bool {
+        const Media = renderer.State.Media;
+        const t = self.terminal;
+        const screen = t.screens.active;
+        if (t.cols < 8) return false;
+
+        // On the primary screen a row keeps its text as it scrolls into
+        // the history, so the thumbnail is tied to the row. A program on
+        // the alternate screen moves its text itself, so the thumbnail
+        // has to follow the text. See Media.Entry.tracked.
+        const tracked = t.screens.active_key == .alternate;
+
+        const row = self.mediaAnchorRow(req) orelse return false;
+        const row_pin = screen.pages.pin(.{ .active = .{
+            .x = 0,
+            .y = @intCast(row),
+        } }) orelse return false;
+
+        // To follow the text, there must be text above it to know it by.
+        var text: MediaScreenText = undefined;
+        var above_buf: [Media.Entry.context_window][]const u8 = undefined;
+        var above: []const []const u8 = &.{};
+        if (tracked) {
+            text.read(self);
+            above = text.above(row, &above_buf);
+            if (above.len == 0) return false;
+        }
+
+        const id = self.renderer_state.media.add(req.full) orelse return false;
+        const img = try self.loadMediaThumbnail(id, req.thumb);
+        const storage = &screen.kitty_images;
+
+        if (tracked) {
+            const entry = self.renderer_state.media.entryFor(id).?;
+            entry.thumb.set(req.thumb);
+            for (req.anchorSlice(), 0..) |anchor, i| entry.anchors[i].set(anchor);
+            for (above[0..@min(above.len, Media.Entry.context_lines)], 0..) |line, i| {
+                entry.contexts[i].set(line);
+            }
+            entry.tracked = true;
+            self.mediaReanchor();
+            return storage.placements.contains(.{
+                .image_id = id,
+                .placement_id = .{ .tag = .external, .id = media_tracked_placement },
+            });
+        }
+
+        var placement = mediaPlacement(t, img) orelse return false;
+        const size = placement.gridSize(img, t);
+
+        // Start one column in from the right edge, and to the left of any
+        // thumbnail already on this row.
+        var end: u32 = t.cols - 1;
+        var it = storage.placements.iterator();
+        while (it.next()) |entry| {
+            if (!Media.owns(entry.key_ptr.image_id)) continue;
+            const other = switch (entry.value_ptr.location) {
+                .pin => |pin| pin,
+                .virtual, .relative => continue,
+            };
+            if (other.garbage or other.node != row_pin.node or other.y != row_pin.y) continue;
+            end = @min(end, @as(u32, other.x) -| 1);
+        }
+
+        var at = row_pin;
+        at.x = @intCast(end -| size.cols);
+        const pin = try screen.pages.trackPin(at);
+        errdefer screen.pages.untrackPin(pin);
+        placement.location = .{ .pin = pin };
+        try storage.addPlacement(global.io(), self.alloc, screen, id, 0, placement);
+
+        try self.queueRender();
+        return true;
+    }
+
+    /// Load a thumbnail file into the active screen's images the way a
+    /// Kitty graphics transmission would, under an image id of our own.
+    fn loadMediaThumbnail(
+        self: *StreamHandler,
+        id: u32,
+        path: []const u8,
+    ) !terminal.kitty.graphics.Image {
+        var cmd: terminal.kitty.graphics.Command = .{
+            .control = .{ .transmit = .{
+                .format = .png,
+                .medium = .direct,
+                .image_id = id,
+            } },
+            .quiet = .failures,
+            .data = try self.readMediaThumbnail(path),
+        };
+        defer cmd.deinit(self.alloc);
+        if (self.terminal.kittyGraphics(global.io(), self.alloc, &cmd)) |resp| {
+            if (!resp.ok()) {
+                log.warn("media thumbnail rejected: {s}", .{resp.message});
+                return error.InvalidData;
+            }
+        }
+        return self.terminal.screens.active.kitty_images.imageById(id) orelse
+            error.InvalidData;
+    }
+
+    /// The size a thumbnail is drawn at: two rows tall and as wide as its
+    /// shape makes it. An image too wide for that gets a fixed width and
+    /// whatever height follows. The result has no location yet.
+    fn mediaPlacement(
+        t: *const terminal.Terminal,
+        img: terminal.kitty.graphics.Image,
+    ) ?terminal.kitty.graphics.ImageStorage.Placement {
+        var placement: terminal.kitty.graphics.ImageStorage.Placement = .{
+            .location = .virtual,
+            .rows = media_rows,
+            .z = 1,
+        };
+        const max_cols: u32 = @max(2, @min(12, t.cols / 3));
+        var size = placement.gridSize(img, t);
+        if (size.cols > max_cols) {
+            placement.rows = 0;
+            placement.columns = max_cols;
+            size = placement.gridSize(img, t);
+        }
+        if (size.cols == 0 or size.rows == 0) return null;
+        return placement;
+    }
+
+    /// Put every thumbnail that follows a line of text on the row that
+    /// has its line now, and hide the ones whose line is off the screen.
+    /// Called after each batch of output, since any of it may have moved
+    /// the text. See Media.Entry.tracked.
+    pub fn mediaReanchor(self: *StreamHandler) void {
+        const Media = renderer.State.Media;
+        const media = &self.renderer_state.media;
+        if (!media.anyTracked()) return;
+
+        // Back on the primary screen, the program whose text the
+        // thumbnails followed is gone, and they went with its screen.
+        const t = self.terminal;
+        if (t.screens.active_key != .alternate) {
+            for (&media.entries) |*entry| entry.tracked = false;
+            return;
+        }
+        const screen = t.screens.active;
+        const storage = &screen.kitty_images;
+
+        var text: MediaScreenText = undefined;
+        text.read(self);
+
+        // The column each row's next thumbnail ends before. Thumbnails
+        // line up from the right edge in the order they were shown.
+        var ends: [MediaScreenText.max_rows]u32 = @splat(t.cols -| 1);
+
+        var changed = false;
+        for (0..Media.capacity) |i| {
+            // Start from the oldest slot.
+            const slot = (media.next + i) % Media.capacity;
+            const entry = &media.entries[slot];
+            if (!entry.tracked) continue;
+
+            const id: u32 = Media.image_id_base + @as(u32, @intCast(slot));
+            const key: terminal.kitty.graphics.ImageStorage.PlacementKey = .{
+                .image_id = id,
+                .placement_id = .{ .tag = .external, .id = media_tracked_placement },
+            };
+            const row = text.find(entry);
+
+            // A program that clears its screen takes the images on it
+            // along. Load the thumbnail again when its line is in view.
+            const img = storage.imageById(id) orelse img: {
+                if (row == null) continue;
+                break :img self.loadMediaThumbnail(id, entry.thumb.get()) catch {
+                    entry.tracked = false;
+                    continue;
+                };
+            };
+            const current = storage.placements.getPtr(key);
+
+            const target: ?terminal.PageList.Pin = target: {
+                const y = row orelse break :target null;
+                var placement = mediaPlacement(t, img) orelse break :target null;
+                const size = placement.gridSize(img, t);
+                var pin = screen.pages.pin(.{ .active = .{
+                    .x = 0,
+                    .y = @intCast(y),
+                } }) orelse break :target null;
+                pin.x = @intCast(ends[y] -| size.cols);
+                ends[y] = @as(u32, pin.x) -| 1;
+                break :target pin;
+            };
+
+            if (target) |pin| {
+                if (current) |placement| {
+                    const tracked_pin = placement.location.pin;
+                    if (tracked_pin.node == pin.node and
+                        tracked_pin.y == pin.y and
+                        tracked_pin.x == pin.x and
+                        !tracked_pin.garbage) continue;
+                    tracked_pin.* = pin;
+                    storage.markDirty();
+                } else {
+                    var placement = mediaPlacement(t, img) orelse continue;
+                    const tracked_pin = screen.pages.trackPin(pin) catch continue;
+                    placement.location = .{ .pin = tracked_pin };
+                    storage.addPlacement(
+                        global.io(),
+                        self.alloc,
+                        screen,
+                        id,
+                        media_tracked_placement,
+                        placement,
+                    ) catch {
+                        screen.pages.untrackPin(tracked_pin);
+                        continue;
+                    };
+                }
+                changed = true;
+            } else if (current != null) {
+                // Take the placement away but keep the image for when its
+                // line comes back.
+                var cmd: terminal.kitty.graphics.Command = .{
+                    .control = .{ .delete = .{
+                        .image_id = id,
+                        .placement_id = media_tracked_placement,
+                        .action = .{ .id = .{
+                            .image_id = id,
+                            .placement_id = media_tracked_placement,
+                        } },
+                    } },
+                    .quiet = .failures,
+                };
+                _ = t.kittyGraphics(global.io(), self.alloc, &cmd);
+                changed = true;
+            }
+        }
+
+        if (changed) self.queueRender() catch {};
+    }
+
+    /// The text on the screen, for finding the lines thumbnails go on.
+    /// Anything that isn't printable ASCII reads as a space.
+    const MediaScreenText = struct {
+        rows: usize,
+        buf: [max_rows][max_cols]u8,
+        len: [max_rows]u8,
+
+        const max_rows = 128;
+        const max_cols = 200;
+
+        fn read(self: *MediaScreenText, handler: *StreamHandler) void {
+            self.rows = @min(handler.terminal.rows, max_rows);
+            for (0..self.rows) |y| {
+                const text = handler.mediaRowText(y, &self.buf[y]);
+                self.len[y] = @intCast(std.mem.trimEnd(u8, text, " ").len);
+            }
+        }
+
+        fn line(self: *const MediaScreenText, y: usize) []const u8 {
+            return self.buf[y][0..self.len[y]];
+        }
+
+        /// The non-blank lines above a row, nearest first.
+        fn above(
+            self: *const MediaScreenText,
+            row: usize,
+            buf: [][]const u8,
+        ) []const []const u8 {
+            var n: usize = 0;
+            var y = @min(row, self.rows);
+            while (y > 0 and n < buf.len) {
+                y -= 1;
+                if (std.mem.trim(u8, self.line(y), " ").len == 0) continue;
+                buf[n] = self.line(y);
+                n += 1;
+            }
+            return buf[0..n];
+        }
+
+        /// The row with the line a thumbnail goes on: the highest one
+        /// that qualifies. See Media.Entry.matches.
+        fn find(
+            self: *const MediaScreenText,
+            entry: *const renderer.State.Media.Entry,
+        ) ?usize {
+            var buf: [renderer.State.Media.Entry.context_window][]const u8 = undefined;
+            for (0..self.rows) |y| {
+                if (self.len[y] == 0) continue;
+                if (entry.matches(self.line(y), self.above(y, &buf))) return y;
+            }
+            return null;
+        }
+    };
+
+    /// The screen row a media request is anchored to: the lowest row on
+    /// the screen that has one of the request's anchor texts. Without
+    /// anchors it is the row above the cursor, which for a command run at
+    /// a shell prompt is the command itself.
+    ///
+    /// The search can't start from the cursor. A program that draws its
+    /// own interface, as Claude Code does, parks the cursor wherever suits
+    /// its next redraw, which may be above the line being looked for.
+    fn mediaAnchorRow(
+        self: *StreamHandler,
+        req: *const renderer.State.Media.Request,
+    ) ?usize {
+        const screen = self.terminal.screens.active;
+        const cursor_y: usize = screen.cursor.y;
+        if (req.anchor_count == 0) return cursor_y -| 1;
+
+        var buf: [512]u8 = undefined;
+        var y: usize = self.terminal.rows;
+        while (y > 0) {
+            y -= 1;
+            const line = self.mediaRowText(y, &buf);
+            for (req.anchorSlice()) |anchor| {
+                if (renderer.State.Media.lineHasWord(line, anchor)) return y;
+            }
+        }
+
+        log.warn("no row for media anchor={s} cursor_y={} rows={}", .{
+            req.anchors[0],
+            cursor_y,
+            self.terminal.rows,
+        });
+        return null;
+    }
+
+    /// The text of a screen row for matching anchors against. Anything
+    /// that isn't printable ASCII becomes a space.
+    fn mediaRowText(self: *StreamHandler, y: usize, buf: []u8) []const u8 {
+        const screen = self.terminal.screens.active;
+        const pin = screen.pages.pin(.{ .active = .{
+            .x = 0,
+            .y = @intCast(y),
+        } }) orelse return "";
+        const cells = pin.node.page().getCells(pin.rowAndCell().row);
+        const len = @min(cells.len, buf.len);
+        for (cells[0..len], buf[0..len]) |cell, *c| {
+            const cp = cell.codepoint();
+            c.* = if (cp >= 0x20 and cp < 0x7f) @intCast(cp) else ' ';
+        }
+        return buf[0..len];
+    }
+
+    /// Read a thumbnail file, which must be a regular file of modest size.
+    /// The caller owns the result.
+    fn readMediaThumbnail(self: *StreamHandler, path: []const u8) ![]u8 {
+        const max_size = 4 * 1024 * 1024;
+        const io = global.io();
+        if (!std.fs.path.isAbsolute(path)) return error.InvalidData;
+
+        var file = try std.Io.Dir.cwd().openFile(io, path, .{});
+        defer file.close(io);
+        const stat = try file.stat(io);
+        if (stat.kind != .file) return error.InvalidData;
+
+        var buf: [4096]u8 = undefined;
+        var reader = file.reader(io, &buf);
+        var data: std.ArrayList(u8) = .empty;
+        errdefer data.deinit(self.alloc);
+        reader.interface.appendRemaining(self.alloc, &data, .limited(max_size)) catch
+            return error.InvalidData;
+        if (data.items.len == 0) return error.InvalidData;
+        return try data.toOwnedSlice(self.alloc);
+    }
 
     /// Set the label the renderer draws over the top right corner of the
     /// terminal. Empty text removes it.

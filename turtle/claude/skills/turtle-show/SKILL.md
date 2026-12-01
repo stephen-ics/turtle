@@ -21,10 +21,11 @@ turtle-show /absolute/path/to/file.png
 turtle-show clip.mp4 chart.png
 ```
 
-Each file becomes a thumbnail in the corner of the user's split. They click
-it to see it full size, and video plays there. Images you read with the Read
-tool are shown automatically, so only run this for files you made or found
-that the user should look at.
+Each file becomes a small thumbnail in the conversation, at the end of the
+line of the shell command that showed it. The user clicks it to see it full
+size, and video plays there. The command prints nothing when it works.
+Images you read with the Read tool are shown automatically, so only run
+this for files you made or found that the user should look at.
 
 ## Widgets
 

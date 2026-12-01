@@ -123,9 +123,10 @@ extension Ghostty {
 
                 // Turtle: thumbnails of what the program in the terminal showed us.
                 // They start below the label and the first row of its menu.
-                if !surfaceView.media.isEmpty {
+                let trayMedia = surfaceView.media.filter(\.inTray)
+                if !trayMedia.isEmpty {
                     SurfaceMediaTray(
-                        items: surfaceView.media,
+                        items: trayMedia,
                         topInset: surfaceView.cellSize.height * 2 + 8,
                         onOpen: { item in
                             MediaPreview.shared.show(surfaceView.media, selecting: item)

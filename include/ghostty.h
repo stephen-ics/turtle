@@ -737,9 +737,17 @@ typedef struct {
   const char* body;
 } ghostty_action_desktop_notification_s;
 
+// apprt.action.ShowMedia.Mode
+typedef enum {
+  GHOSTTY_SHOW_MEDIA_TRAY,
+  GHOSTTY_SHOW_MEDIA_INLINE,
+  GHOSTTY_SHOW_MEDIA_OPEN,
+} ghostty_action_show_media_mode_e;
+
 // apprt.action.ShowMedia.C
 typedef struct {
   const char* path;
+  ghostty_action_show_media_mode_e mode;
 } ghostty_action_show_media_s;
 
 // apprt.action.SetTitle.C

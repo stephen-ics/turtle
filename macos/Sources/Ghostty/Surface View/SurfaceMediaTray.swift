@@ -10,6 +10,10 @@ extension Ghostty {
         let id = UUID()
         let url: URL
 
+        /// False if the terminal draws this file's thumbnail in its text,
+        /// in which case the tray leaves it out.
+        var inTray = true
+
         /// True for files that play, which get a play mark on their thumbnail.
         var isVideo: Bool {
             guard let type = UTType(filenameExtension: url.pathExtension) else { return false }

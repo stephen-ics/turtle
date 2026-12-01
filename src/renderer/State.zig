@@ -42,6 +42,10 @@ label: Label = .{},
 /// pointer is over. The surface sets this as the mouse moves and clicks.
 label_menu: LabelMenu = .{},
 
+/// Turtle: the files behind the thumbnails drawn in the terminal, so that
+/// a click on one finds what to open. See `Media`.
+media: Media = .{},
+
 /// The number of threads currently waiting to acquire `mutex` via
 /// `lockDemand`. This is not protected by the mutex; it is read by
 /// hot lock/unlock loops (the IO parse thread) in `yieldToDemand` to
@@ -129,6 +133,315 @@ pub const Mouse = struct {
 pub const LabelMenu = struct {
     open: bool = false,
     hover: ?u8 = null,
+};
+
+/// Turtle: thumbnails a program asked to show in the terminal.
+///
+/// A thumbnail is an image placed on a row of the screen with the same
+/// machinery as the Kitty graphics protocol, so it scrolls with the text.
+/// This table remembers, for each one, the file to open when it is clicked.
+/// It holds the newest `capacity` thumbnails. An older one loses its slot
+/// and its image to the next thumbnail.
+pub const Media = struct {
+    /// The title of a desktop notification (OSC 9, OSC 777) that names a
+    /// file to show rather than being shown to the user. The body is
+    /// either the absolute path of the file, or `key=value` pairs
+    /// separated by `|`:
+    ///
+    ///   full=<path>     the file to open
+    ///   thumb=<path>    a small PNG of it to draw in the terminal
+    ///   anchor=<text>   draw the thumbnail on the nearest row above the
+    ///                   cursor that has this text. May be repeated.
+    ///
+    /// An empty body clears what the app shows outside the terminal.
+    pub const notification_title = "turtle-media";
+
+    /// The title the terminal thread uses to tell the surface that a file
+    /// was drawn in the terminal, so the app only has to remember it.
+    pub const inline_notification_title = "turtle-media-inline";
+
+    pub const capacity = 64;
+
+    /// Thumbnails use the image ids from here to here plus `capacity`.
+    /// Programs that pick their own ids start from 1, and ids assigned by
+    /// the terminal come from a range well below this.
+    pub const image_id_base: u32 = 0x7E57_0000;
+
+    pub const Entry = struct {
+        buf: [255]u8 = undefined,
+        len: u8 = 0,
+
+        /// True if the thumbnail follows a line of text rather than a row.
+        ///
+        /// A program on the alternate screen, such as Claude Code, scrolls
+        /// by drawing its lines again somewhere else. A thumbnail tied to a
+        /// row would stay behind, so after every batch of output it is put
+        /// back on the row that has its line, or hidden if no row does.
+        tracked: bool = false,
+
+        /// What tells the line apart: it has one of the anchor texts, and
+        /// one of the context lines is among the few lines above it. The
+        /// line's own text isn't kept because programs rewrite it, as in
+        /// "Reading 1 file" turning into "Read 1 file, ran 1 command".
+        anchors: [Request.max_anchors]Text(40) = @splat(.{}),
+        contexts: [context_lines]Text(160) = @splat(.{}),
+
+        /// The thumbnail's file, to load it again after the program
+        /// cleared the screen and its images with it.
+        thumb: Text(255) = .{},
+
+        /// How many lines above a thumbnail's line are remembered.
+        pub const context_lines = 2;
+
+        /// How many lines above a candidate line are compared with them.
+        /// One more than are remembered, so that the match survives the
+        /// program adding a line in between.
+        pub const context_window = context_lines + 1;
+
+        pub fn path(self: *const Entry) []const u8 {
+            return self.buf[0..self.len];
+        }
+
+        /// Whether a line of the screen could be the one this thumbnail
+        /// goes on. `above` is the non-blank lines over it, nearest first.
+        ///
+        /// Several lines can qualify, such as the reply under a tool call
+        /// that names the same command. The right one is the highest: a
+        /// program may fold the line into one further up, as Claude Code
+        /// does with consecutive tool calls, but nothing gets between the
+        /// line and its context.
+        pub fn matches(
+            self: *const Entry,
+            line: []const u8,
+            above: []const []const u8,
+        ) bool {
+            const has_anchor = for (&self.anchors) |*anchor| {
+                if (lineHasWord(line, anchor.get())) break true;
+            } else false;
+            if (!has_anchor) return false;
+
+            // The context itself can have the anchor's words in it, as
+            // when it is the user's own request to "read" something.
+            if (self.isContext(line)) return false;
+
+            for (above[0..@min(above.len, context_window)]) |candidate| {
+                if (self.isContext(candidate)) return true;
+            }
+            return false;
+        }
+
+        fn isContext(self: *const Entry, line: []const u8) bool {
+            const cut = Text(160).cut(line);
+            if (cut.len == 0) return false;
+            for (&self.contexts) |*context| {
+                if (std.mem.eql(u8, context.get(), cut)) return true;
+            }
+            return false;
+        }
+    };
+
+    /// A short piece of text kept by value. Longer text is cut off.
+    pub fn Text(comptime max: u8) type {
+        return struct {
+            buf: [max]u8 = undefined,
+            len: u8 = 0,
+
+            const Self = @This();
+
+            pub fn set(self: *Self, text: []const u8) void {
+                const kept = cut(text);
+                @memcpy(self.buf[0..kept.len], kept);
+                self.len = @intCast(kept.len);
+            }
+
+            pub fn get(self: *const Self) []const u8 {
+                return self.buf[0..self.len];
+            }
+
+            /// The part of `text` that `set` would keep.
+            pub fn cut(text: []const u8) []const u8 {
+                const trimmed = std.mem.trim(u8, text, " ");
+                return trimmed[0..@min(trimmed.len, max)];
+            }
+        };
+    }
+
+    entries: [capacity]Entry = @splat(.{}),
+    next: u8 = 0,
+
+    /// Take the next slot for the file at `path` and return the image id
+    /// its thumbnail must use. Null if the path is empty or too long.
+    pub fn add(self: *Media, path: []const u8) ?u32 {
+        if (path.len == 0 or path.len > 255) return null;
+        const slot = self.next;
+        self.next = (slot + 1) % capacity;
+        const entry = &self.entries[slot];
+        entry.* = .{};
+        @memcpy(entry.buf[0..path.len], path);
+        entry.len = @intCast(path.len);
+        return image_id_base + slot;
+    }
+
+    /// The entry of the thumbnail with this image id.
+    pub fn entryFor(self: *Media, image_id: u32) ?*Entry {
+        if (!owns(image_id)) return null;
+        const entry = &self.entries[image_id - image_id_base];
+        if (entry.len == 0) return null;
+        return entry;
+    }
+
+    /// True if any thumbnail follows a line of text.
+    pub fn anyTracked(self: *const Media) bool {
+        for (&self.entries) |*entry| {
+            if (entry.tracked) return true;
+        }
+        return false;
+    }
+
+    /// True if the image id is one of ours.
+    pub fn owns(image_id: u32) bool {
+        return image_id >= image_id_base and
+            image_id < image_id_base + capacity;
+    }
+
+    /// The file behind the thumbnail with this image id.
+    pub fn pathFor(self: *const Media, image_id: u32) ?[]const u8 {
+        if (!owns(image_id)) return null;
+        const entry = &self.entries[image_id - image_id_base];
+        if (entry.len == 0) return null;
+        return entry.path();
+    }
+
+    /// What a program asked for, parsed from a notification body.
+    pub const Request = struct {
+        full: []const u8 = "",
+        thumb: []const u8 = "",
+        anchors: [max_anchors][]const u8 = undefined,
+        anchor_count: usize = 0,
+
+        pub const max_anchors = 6;
+
+        pub fn parse(body: []const u8) Request {
+            var req: Request = .{};
+
+            // A body without pairs is just the path.
+            if (std.mem.indexOfScalar(u8, body, '=') == null) {
+                req.full = body;
+                return req;
+            }
+
+            var it = std.mem.splitScalar(u8, body, '|');
+            while (it.next()) |part| {
+                const eq = std.mem.indexOfScalar(u8, part, '=') orelse continue;
+                const key = part[0..eq];
+                const value = part[eq + 1 ..];
+                if (std.mem.eql(u8, key, "full")) {
+                    req.full = value;
+                } else if (std.mem.eql(u8, key, "thumb")) {
+                    req.thumb = value;
+                } else if (std.mem.eql(u8, key, "anchor")) {
+                    if (value.len == 0 or req.anchor_count == max_anchors) continue;
+                    req.anchors[req.anchor_count] = value;
+                    req.anchor_count += 1;
+                }
+            }
+            return req;
+        }
+
+        pub fn anchorSlice(self: *const Request) []const []const u8 {
+            return self.anchors[0..self.anchor_count];
+        }
+    };
+
+    /// True if `line` has `word` in it, ignoring ASCII case, and not as
+    /// the tail of a longer word: "read" is found in "Read 2 files" and
+    /// in "searched, read 1 file" but not in "thread".
+    pub fn lineHasWord(line: []const u8, word: []const u8) bool {
+        if (word.len == 0 or word.len > line.len) return false;
+        var i: usize = 0;
+        while (i + word.len <= line.len) : (i += 1) {
+            if (!std.ascii.eqlIgnoreCase(line[i..][0..word.len], word)) continue;
+            if (i > 0 and std.ascii.isAlphabetic(line[i - 1])) continue;
+            return true;
+        }
+        return false;
+    }
+
+    test "add hands out image ids and wraps around" {
+        const testing = std.testing;
+        var media: Media = .{};
+        try testing.expectEqual(@as(?u32, null), media.add(""));
+        try testing.expectEqual(@as(?u32, image_id_base), media.add("/tmp/a.png"));
+        try testing.expectEqual(@as(?u32, image_id_base + 1), media.add("/tmp/b.png"));
+        try testing.expectEqualStrings("/tmp/a.png", media.pathFor(image_id_base).?);
+        try testing.expectEqualStrings("/tmp/b.png", media.pathFor(image_id_base + 1).?);
+        try testing.expectEqual(@as(?[]const u8, null), media.pathFor(image_id_base + 2));
+        try testing.expectEqual(@as(?[]const u8, null), media.pathFor(7));
+
+        for (2..capacity) |_| _ = media.add("/tmp/x.png");
+        try testing.expectEqual(@as(?u32, image_id_base), media.add("/tmp/again.png"));
+        try testing.expectEqualStrings("/tmp/again.png", media.pathFor(image_id_base).?);
+    }
+
+    test "request is a path or pairs" {
+        const testing = std.testing;
+        const plain = Request.parse("/tmp/a.png");
+        try testing.expectEqualStrings("/tmp/a.png", plain.full);
+        try testing.expectEqualStrings("", plain.thumb);
+        try testing.expectEqual(@as(usize, 0), plain.anchor_count);
+
+        const pairs = Request.parse("thumb=/tmp/t.png|full=/tmp/a.jpg|anchor=read|anchor=|junk|anchor=Bash(");
+        try testing.expectEqualStrings("/tmp/a.jpg", pairs.full);
+        try testing.expectEqualStrings("/tmp/t.png", pairs.thumb);
+        try testing.expectEqual(@as(usize, 2), pairs.anchor_count);
+        try testing.expectEqualStrings("read", pairs.anchors[0]);
+        try testing.expectEqualStrings("Bash(", pairs.anchors[1]);
+
+        try testing.expectEqualStrings("", Request.parse("").full);
+    }
+
+    test "a tracked thumbnail matches its line by anchor and context" {
+        const testing = std.testing;
+        var entry: Entry = .{};
+        entry.anchors[0].set("read");
+        entry.contexts[0].set("  > look at my screenshot  ");
+        entry.contexts[1].set("earlier line");
+
+        // The line changed its wording but still has the anchor, and the
+        // line above it is the remembered one.
+        try testing.expect(entry.matches(
+            "  Read 1 file, ran 1 shell command",
+            &.{ "> look at my screenshot", "earlier line" },
+        ));
+
+        // A line got added in between, or the line is the reply under
+        // the tool call. Both qualify; the caller takes the highest.
+        try testing.expect(entry.matches(
+            "I read the file",
+            &.{ "  Read 1 file", "> look at my screenshot" },
+        ));
+
+        // The context is never the line itself, even with the anchor in it.
+        entry.contexts[1].set("> read my screenshot");
+        try testing.expect(!entry.matches("> read my screenshot", &.{"> look at my screenshot"}));
+
+        // The same words under another message are another tool call.
+        try testing.expect(!entry.matches("Read 1 file", &.{"> something else"}));
+
+        // No anchor on the line, or nothing above it to go by.
+        try testing.expect(!entry.matches("Wrote 1 file", &.{"> look at my screenshot"}));
+        try testing.expect(!entry.matches("Read 1 file", &.{}));
+    }
+
+    test "lineHasWord matches whole word starts only" {
+        const testing = std.testing;
+        try testing.expect(lineHasWord("  Read 2 files, ran 1 shell command", "read"));
+        try testing.expect(lineHasWord("Searched for 1 pattern, read 1 file", "read"));
+        try testing.expect(lineHasWord("* Bash(turtle-show x.mp4)", "bash("));
+        try testing.expect(!lineHasWord("a thread of thought", "read"));
+        try testing.expect(!lineHasWord("re", "read"));
+        try testing.expect(!lineHasWord("anything", ""));
+    }
 };
 
 /// Turtle: the label in the top right corner. See `label`.

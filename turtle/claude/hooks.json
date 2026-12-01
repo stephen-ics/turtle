@@ -24,6 +24,16 @@
         ]
       }
     ],
+    "UserPromptExpansion": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "claude-as --switch-hook"
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "hooks": [

@@ -87,8 +87,8 @@ the split. Longer labels lose their end.
 
 ## Claude Code
 
-The `claude/` directory has three helpers. Put the directory on your `PATH`,
-or symlink the scripts into a directory that is.
+The `claude/` directory has three helpers and the files they need. Put the
+directory on your `PATH`, or symlink the scripts into a directory that is.
 
 ### Status colors for Claude Code
 
@@ -121,33 +121,57 @@ its own removes it.
 
 ### Several accounts
 
-`claude-as` runs Claude Code as a named account. Each account is a separate
-Claude Code config directory with its own login, settings, and history.
+`claude-as` runs Claude Code as a named account. Each account has its own
+login. Everything else is shared with the normal `~/.claude`: settings,
+hooks, plugins, commands and conversations. So every account behaves the
+same and can open every conversation.
 
 ```sh
-claude-as work            # first run asks you to log in as that account
-claude-as personal
+claude-as --add work      # set up an account and log in to it
+claude-as --list          # the accounts and who each is logged in as
+claude-as work            # run Claude Code as that account
 claude-as default         # the normal ~/.claude
 ```
 
-To continue a conversation under another account, run this in the same
-project directory:
+Accounts live in `~/.claude-accounts`, or `$CLAUDE_ACCOUNTS_DIR`. A new
+account starts with a copy of the default account's preferences and MCP
+servers, taken once when it is added.
 
-```sh
-claude-as --handoff work personal
-```
+### Switching account in the middle of a conversation
 
-It copies the most recent conversation for the directory from `work` to
-`personal` and resumes it there. Pass a session ID as a third argument to
-pick a specific one.
+In a session started with `claude-as`, `/switch` moves the conversation to
+the next logged in account and `/switch work` to a particular one. Claude
+Code exits and starts again as the other account with the conversation
+resumed, which takes a few seconds. The corner label shows the new address.
 
-Cloud sessions belong to the account that started them and can only be
-opened by that account. To move one, pull it down first, then hand it off:
+It needs three things from this directory:
 
-```sh
-claude-as work --teleport      # pick the cloud session, then exit
-claude-as --handoff work personal
-```
+- `commands/switch.md` in `~/.claude/commands`, which makes `/switch` a
+  command.
+- The `UserPromptExpansion` hook from `hooks.json`, which does the work. It
+  stops `/switch` before it reaches the model, so a switch costs nothing and
+  still works when an account is out of usage.
+- Optionally `keybindings.json` in `~/.claude`, which binds alt+a to
+  `/switch`. To put that on a Turtle key, add this to the config:
+
+  ```
+  keybind = cmd+shift+a=esc:a
+  ```
+
+What a switch does not carry over:
+
+- Anything still running. Wait for the turn to finish, or interrupt it.
+- The arguments the session was started with, such as `--model`.
+- The prompt cache, which belongs to the account. The first turn afterwards
+  reads the whole conversation again at full price.
+- Cloud sessions. They belong to the account that started them and can only
+  be opened by that account. To move one, pull it down first with
+  `claude-as work --teleport`, exit, then switch.
+
+A session started with plain `claude` cannot restart itself. `/switch` there
+prints the command to run instead. From outside a session,
+`claude-as --handoff work personal` resumes the latest conversation for the
+current directory under another account.
 
 ## Building
 

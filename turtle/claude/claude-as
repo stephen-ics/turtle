@@ -1,57 +1,245 @@
 #!/bin/sh
 # Run Claude Code as one of several accounts, and move a conversation from
-# one account to another.
+# one account to another without losing it.
 #
 #   claude-as <account> [claude arguments...]
 #       Run `claude` logged in as <account>. The first run asks you to log in.
+#       Inside the session, `/switch` restarts it as the next account with
+#       the conversation resumed, and `/switch <account>` picks one.
 #
-#   claude-as --handoff <from> <to> [session-id]
-#       Copy a conversation started in this directory under <from> to <to>
-#       and resume it there. Without a session id, the most recent one is
-#       used.
+#   claude-as --add <account>
+#       Set up <account> and log in to it without starting a session.
 #
 #   claude-as --list
-#       List the accounts that have been set up.
+#       List the accounts and who each is logged in as.
 #
-# Each account is a separate Claude Code config directory, so each has its
-# own login, settings, and history. The account named `default` is the
-# normal ~/.claude. Other accounts live in $CLAUDE_ACCOUNTS_DIR, which
-# defaults to ~/.claude-accounts.
+#   claude-as --handoff <from> <to> [session-id]
+#       Resume under <to> a conversation started in this directory under
+#       <from>. Without a session id, the most recent one is used.
+#
+# The account named `default` is the normal ~/.claude. Every other account
+# is a directory in $CLAUDE_ACCOUNTS_DIR, which defaults to
+# ~/.claude-accounts. An account has its own login. Its settings, plugins,
+# commands and conversations are links to the default account's, so every
+# account behaves the same and can open every conversation.
 
 set -eu
 
 accounts_dir="${CLAUDE_ACCOUNTS_DIR:-$HOME/.claude-accounts}"
+shared_dir="$HOME/.claude"
+
+# What an account shares with the default account. Anything not listed here
+# is the account's own.
+shared_entries="settings.json CLAUDE.md keybindings.json commands skills agents
+  plugins hooks output-styles rules projects file-history history.jsonl todos
+  tasks session-env paste-cache"
 
 usage() {
   sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2
   exit 2
 }
 
+die() {
+  echo "claude-as: $*" >&2
+  exit 1
+}
+
 # Print the config directory for an account.
 config_dir() {
   case "$1" in
-    "" | */* | .*)
+    "" | */* | .* | -*)
       echo "claude-as: invalid account name: $1" >&2
       exit 2
       ;;
-    default) echo "$HOME/.claude" ;;
+    default) echo "$shared_dir" ;;
     *) echo "$accounts_dir/$1" ;;
   esac
 }
 
-# Run claude as an account. The default account runs with CLAUDE_CONFIG_DIR
-# unset so that it behaves exactly like running `claude` directly.
+# Print the file Claude Code keeps an account's login and preferences in.
+# For the default account it is in the home directory, for the others in
+# the config directory.
+config_file() {
+  if [ "$1" = default ]; then
+    echo "$HOME/.claude.json"
+  else
+    echo "$accounts_dir/$1/.claude.json"
+  fi
+}
+
+# Print the email address an account is logged in with, or nothing.
+account_email() {
+  file="$(config_file "$1")"
+  [ -r "$file" ] || return 0
+  sed -n 's/.*"emailAddress"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" | head -n 1
+}
+
+# Print every account, the default one first.
+accounts() {
+  echo default
+  [ -d "$accounts_dir" ] || return 0
+  for dir in "$accounts_dir"/*/; do
+    [ -d "$dir" ] || continue
+    basename "$dir"
+  done
+}
+
+# Print the logged in account that follows the given one, going round.
+next_account() {
+  current="$1"
+  first=""
+  found=""
+  for name in $(accounts); do
+    [ -n "$(account_email "$name")" ] || continue
+    [ "$name" = "$current" ] && { found=1; continue; }
+    [ -n "$first" ] || first="$name"
+    if [ -n "$found" ]; then
+      echo "$name"
+      return 0
+    fi
+  done
+  [ -n "$first" ] && echo "$first"
+  return 0
+}
+
+# Make an account's directory, linked to what all accounts share.
+prepare_account() {
+  [ "$1" = default ] && return 0
+  dir="$(config_dir "$1")"
+  mkdir -p "$dir"
+  for entry in $shared_entries; do
+    [ -e "$shared_dir/$entry" ] || continue
+    # Leave alone whatever the account already has there.
+    if [ -e "$dir/$entry" ] || [ -L "$dir/$entry" ]; then continue; fi
+    ln -s "$shared_dir/$entry" "$dir/$entry"
+  done
+  [ -e "$dir/.claude.json" ] || seed_config "$1"
+}
+
+# Start a new account with the default account's preferences, so it doesn't
+# go through first-run setup again. The login, and what Claude Code caches
+# about it, are left out.
+seed_config() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  [ -r "$HOME/.claude.json" ] || return 0
+  python3 - "$HOME/.claude.json" "$(config_file "$1")" <<'EOF' || true
+import json, os, re, sys
+
+source, target = sys.argv[1], sys.argv[2]
+own = re.compile(
+    r"oauthAccount|userID|cache|passes|subscription|s1m|grove|extraUsage"
+    r"|claudeAiMcp|mcpNeedsAuth|trainingConsent|metricsStatus|apiCredit"
+    r"|githubWeb|penguin|remoteControl|replBridge|hasRemoteEnvironment"
+    r"|clientData",
+    re.IGNORECASE,
+)
+with open(source) as f:
+    config = json.load(f)
+config = {key: value for key, value in config.items() if not own.search(key)}
+with open(target + ".tmp", "w") as f:
+    json.dump(config, f, indent=2)
+os.chmod(target + ".tmp", 0o600)
+os.replace(target + ".tmp", target)
+EOF
+}
+
+# Claude Code asks whether it may work in a directory the first time an
+# account opens it. Carry the answer for this directory over to the account
+# being switched to, so a switch doesn't stop to ask.
+share_project() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  from="$(config_file "$1")"
+  to="$(config_file "$2")"
+  [ -r "$from" ] && [ -r "$to" ] || return 0
+  python3 - "$from" "$to" "$3" <<'EOF' || true
+import json, os, sys
+
+source, target, directory = sys.argv[1:4]
+with open(source) as f:
+    project = json.load(f).get("projects", {}).get(directory)
+with open(target) as f:
+    config = json.load(f)
+if project is None or directory in config.get("projects", {}):
+    sys.exit(0)
+config.setdefault("projects", {})[directory] = project
+with open(target + ".tmp", "w") as f:
+    json.dump(config, f, indent=2)
+os.chmod(target + ".tmp", 0o600)
+os.replace(target + ".tmp", target)
+EOF
+}
+
+# Make a conversation visible to an account. Accounts normally share their
+# conversations, in which case there is nothing to do. An account set up
+# before they were shared gets a copy.
+share_transcript() {
+  source_file="$1"
+  account="$2"
+  [ -f "$source_file" ] || return 0
+  project="$(basename "$(dirname "$source_file")")"
+  target_dir="$(config_dir "$account")/projects/$project"
+  target_file="$target_dir/$(basename "$source_file")"
+  if [ -e "$target_file" ]; then
+    if [ "$source_file" -ef "$target_file" ] || cmp -s "$source_file" "$target_file"; then
+      return 0
+    fi
+    # Don't clobber a copy that has since continued under the other account.
+    session="$(basename "$source_file" .jsonl)"
+    echo "claude-as: account '$account' already has a different copy of $session" >&2
+    echo "  resume it with: claude-as $account --resume $session" >&2
+    exit 1
+  fi
+  mkdir -p "$target_dir"
+  cp -p "$source_file" "$target_file"
+}
+
+# Run claude as an account, and again as another account each time the
+# session asks to switch (see `switch_hook`). The default account runs with
+# CLAUDE_CONFIG_DIR unset so that it behaves exactly like running `claude`
+# directly.
 run_as() {
   account="$1"
   shift
-  if [ "$account" = default ]; then
-    unset CLAUDE_CONFIG_DIR
-  else
-    dir="$(config_dir "$account")"
-    mkdir -p "$dir"
-    export CLAUDE_CONFIG_DIR="$dir"
-  fi
-  exec claude "$@"
+  config_dir "$account" >/dev/null
+
+  # A session asks for a switch by writing the account, the conversation
+  # and the conversation's file here, one per line, before it exits.
+  control="${TMPDIR:-/tmp}/claude-as-$$.switch"
+  trap 'rm -f "$control"' EXIT
+
+  while :; do
+    prepare_account "$account"
+    if [ "$account" = default ]; then
+      unset CLAUDE_CONFIG_DIR
+    else
+      CLAUDE_CONFIG_DIR="$(config_dir "$account")"
+      export CLAUDE_CONFIG_DIR
+    fi
+
+    rm -f "$control"
+    export CLAUDE_AS_ACCOUNT="$account"
+    export CLAUDE_AS_CONTROL="$control"
+    export CLAUDE_AS_SUPERVISOR="$$"
+
+    status=0
+    claude "$@" || status=$?
+    [ -s "$control" ] || exit "$status"
+
+    {
+      read -r next
+      read -r session
+      read -r transcript
+    } <"$control"
+
+    share_transcript "$transcript" "$next"
+    share_project "$account" "$next" "$(pwd -P)"
+
+    echo "claude-as: now using $next ($(account_email "$next"))" >&2
+    account="$next"
+    # Only the conversation carries over. Other arguments, such as a
+    # prompt, were for the session that just ended.
+    set -- --resume "$session"
+  done
 }
 
 # Claude Code stores the conversations for a directory in a folder named
@@ -68,7 +256,6 @@ handoff() {
   session="${3:-}"
 
   from_dir="$(project_dir "$(config_dir "$from")")"
-  to_dir="$(project_dir "$(config_dir "$to")")"
 
   if [ ! -d "$from_dir" ]; then
     echo "claude-as: account '$from' has no conversations for this directory" >&2
@@ -92,31 +279,116 @@ handoff() {
     exit 1
   fi
 
-  mkdir -p "$to_dir"
-  if [ -e "$to_dir/$session.jsonl" ] && ! cmp -s "$source_file" "$to_dir/$session.jsonl"; then
-    # Don't clobber a copy that has since continued under the other account.
-    echo "claude-as: account '$to' already has a different copy of $session" >&2
-    echo "  resume it with: claude-as $to --resume $session" >&2
-    exit 1
-  fi
-  cp -p "$source_file" "$to_dir/$session.jsonl"
+  prepare_account "$to"
+  share_transcript "$source_file" "$to"
+  share_project "$from" "$to" "$(pwd -P)"
 
   echo "claude-as: resuming $session as '$to'" >&2
   run_as "$to" --resume "$session"
 }
 
+add() {
+  [ $# -eq 1 ] || usage
+  [ "$1" != default ] || die "the default account is the normal ~/.claude; log in to it with: claude auth login"
+  prepare_account "$1"
+  CLAUDE_CONFIG_DIR="$(config_dir "$1")" claude auth login
+  email="$(account_email "$1")"
+  [ -n "$email" ] || die "account '$1' is still not logged in"
+  echo "claude-as: account '$1' is $email" >&2
+}
+
+list() {
+  for name in $(accounts); do
+    email="$(account_email "$name")"
+    mark=" "
+    [ "$name" = "${CLAUDE_AS_ACCOUNT:-}" ] && mark="*"
+    printf '%s %-12s %s\n' "$mark" "$name" "${email:-(not logged in)}"
+  done
+}
+
+# Print a field of the JSON a Claude Code hook is given.
+hook_field() {
+  printf '%s' "$hook_input" |
+    sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+}
+
+# Stop the prompt a hook was called for and show the user a line instead.
+hook_block() {
+  reason="$(printf '%s' "$*" | LC_ALL=C tr -d '"\\')"
+  printf '{"decision":"block","reason":"%s","hookSpecificOutput":{"hookEventName":"UserPromptExpansion","suppressOriginalPrompt":true}}\n' "$reason"
+  exit 0
+}
+
+# Print the id of the claude process this hook is running under: the
+# ancestor that `run_as` started.
+session_pid() {
+  pid=$$
+  while [ "${pid:-0}" -gt 1 ]; do
+    parent="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+    if [ "$parent" = "$CLAUDE_AS_SUPERVISOR" ]; then
+      echo "$pid"
+      return 0
+    fi
+    pid="$parent"
+  done
+  return 1
+}
+
+# The Claude Code hook behind `/switch` (see hooks.json). Claude Code calls
+# it for every slash command. For `/switch` it stops the command from
+# reaching the model, which would cost a turn and can't work once an
+# account is out of usage, and has `run_as` restart the session as the
+# other account instead.
+switch_hook() {
+  hook_input="$(cat)"
+  [ "$(hook_field command_name)" = switch ] || exit 0
+
+  current="${CLAUDE_AS_ACCOUNT:-default}"
+  target="$(hook_field command_args | awk '{print $1}')"
+  if [ -n "$target" ]; then
+    case "$target" in
+      */* | .* | -*) hook_block "Not an account name: $target" ;;
+    esac
+    [ "$target" = default ] || [ -d "$accounts_dir/$target" ] ||
+      hook_block "There is no account named $target. Add it with: claude-as --add $target"
+    [ -n "$(account_email "$target")" ] ||
+      hook_block "Account $target is not logged in. Log in with: claude-as --add $target"
+  else
+    target="$(next_account "$current")"
+    [ -n "$target" ] ||
+      hook_block "There is no other account to switch to. Add one with: claude-as --add <name>"
+  fi
+
+  session="$(hook_field session_id)"
+  if [ -z "${CLAUDE_AS_CONTROL:-}" ] || ! claude="$(session_pid)"; then
+    hook_block "This session was not started with claude-as, so it cannot restart itself. Exit, then run: claude-as $target --resume $session"
+  fi
+
+  printf '%s\n%s\n%s\n' "$target" "$session" "$(hook_field transcript_path)" >"$CLAUDE_AS_CONTROL"
+
+  # Give Claude Code a moment to take this hook's answer, then end it.
+  # It saves the conversation and restores the terminal on the way out.
+  (
+    sleep 0.3
+    kill -TERM "$claude"
+  ) >/dev/null 2>&1 &
+
+  hook_block "Switching to $target ($(account_email "$target"))"
+}
+
 [ $# -ge 1 ] || usage
 case "$1" in
   -h | --help) usage ;;
-  --list)
-    echo default
-    [ -d "$accounts_dir" ] && ls -1 "$accounts_dir"
-    exit 0
+  --list) list ;;
+  --add)
+    shift
+    add "$@"
     ;;
   --handoff)
     shift
     handoff "$@"
     ;;
+  --switch-hook) switch_hook ;;
   -*) usage ;;
   *) run_as "$@" ;;
 esac

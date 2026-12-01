@@ -1208,6 +1208,12 @@ pub const Surface = struct {
         return .{
             .font_size = font_size,
             .working_directory = working_directory,
+            // Turtle: text a `next_surface_input` binding left for the
+            // tab or window being opened. A split doesn't take it.
+            .initial_input = if (context == .split)
+                null
+            else
+                self.app.core_app.takeNextSurfaceInput(),
             .context = context,
         };
     }

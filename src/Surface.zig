@@ -5342,6 +5342,23 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             }
         },
 
+        // Turtle: see App.next_surface_input.
+        .next_surface_input => |data| {
+            var buf: [App.next_surface_input_max]u8 = undefined;
+            if (data.len > buf.len) {
+                log.warn("next_surface_input text is too long", .{});
+                return true;
+            }
+            const text = configpkg.string.parse(&buf, data) catch |err| {
+                log.warn(
+                    "error parsing next_surface_input text={s} err={}",
+                    .{ data, err },
+                );
+                return true;
+            };
+            self.app.setNextSurfaceInput(text);
+        },
+
         .text => |data| {
             var stack_buf: [256]u8 = undefined;
             var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, self.alloc);

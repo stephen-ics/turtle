@@ -63,6 +63,13 @@ device: ?*renderer.Device,
 last_notification_time: ?std.Io.Timestamp = null,
 last_notification_digest: u64 = 0,
 
+/// Turtle: text for the next surface that opens to type once its shell is
+/// up, set by the `next_surface_input` binding action, and when it was set.
+/// It only counts for a couple of seconds, so that text meant for a tab
+/// that never opened doesn't turn up in some later one.
+next_surface_input: [next_surface_input_max:0]u8 = @splat(0),
+next_surface_input_time: ?std.Io.Timestamp = null,
+
 /// The conditional state of the configuration. See the equivalent field
 /// in the Surface struct for more information. In this case, this applies
 /// to the app-level config and as a default for new surfaces.
@@ -74,6 +81,29 @@ config_conditional_state: configpkg.ConditionalState,
 first: bool = true,
 
 pub const CreateError = Allocator.Error || font.SharedGridSet.InitError;
+
+pub const next_surface_input_max = 1024;
+
+/// Turtle: set the text the next surface that opens will type.
+pub fn setNextSurfaceInput(self: *App, text: []const u8) void {
+    if (text.len == 0 or text.len > next_surface_input_max) {
+        self.next_surface_input_time = null;
+        return;
+    }
+    @memcpy(self.next_surface_input[0..text.len], text);
+    self.next_surface_input[text.len] = 0;
+    self.next_surface_input_time = .now(global.io(), .awake);
+}
+
+/// Turtle: take the text for the surface that is about to open, if some
+/// was set a moment ago. The result is valid until the next one is set.
+pub fn takeNextSurfaceInput(self: *App) ?[*:0]const u8 {
+    const set = self.next_surface_input_time orelse return null;
+    self.next_surface_input_time = null;
+    const now: std.Io.Timestamp = .now(global.io(), .awake);
+    if (set.durationTo(now).toSeconds() >= 2) return null;
+    return &self.next_surface_input;
+}
 
 /// Create a new app instance. This returns a stable pointer to the app
 /// instance which is required for callbacks.

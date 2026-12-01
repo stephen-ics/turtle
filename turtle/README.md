@@ -245,6 +245,22 @@ your next message. Symlink the directory into `~/.claude/skills/`.
 `turtle-show page.html` at a shell prompt prints the placeholder itself,
 and `turtle-show --panel page.html` uses the side panel.
 
+### A key that opens Claude Code
+
+`next_surface_input` is a keybind action that leaves text for the next tab
+or window to type once its shell is up. Chained with `new_tab` or
+`new_window`, it opens one that is already running a command:
+
+```
+keybind = cmd+backslash=next_surface_input:claude-as default\n
+keybind = chain=new_tab
+keybind = cmd+shift+backslash=next_surface_input:claude-as default\n
+keybind = chain=new_window
+```
+
+The text uses the same escapes as the `text` action. It is dropped if
+nothing opens within a couple of seconds. This is in the macOS app only.
+
 ### Several accounts
 
 `claude-as` runs Claude Code as a named account. Each account has its own

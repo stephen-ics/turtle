@@ -332,6 +332,18 @@ pub const Action = union(enum) {
     /// the error will currently only show up in logs.
     text: []const u8,
 
+    /// Turtle: type the specified text into the next tab or window that
+    /// opens, once its shell is up. Chain it with `new_tab` or `new_window`
+    /// to open one that runs a command:
+    ///
+    ///     keybind = cmd+backslash=next_surface_input:htop\n
+    ///     keybind = chain=new_tab
+    ///
+    /// Uses Zig string literal syntax, like `text`. The text is dropped if
+    /// nothing opens within a couple of seconds. This is in the macOS app
+    /// only.
+    next_surface_input: []const u8,
+
     /// Send data to the pty depending on whether cursor key mode is enabled
     /// (`application`) or disabled (`normal`).
     cursor_key: CursorKey,
@@ -1452,6 +1464,7 @@ pub const Action = union(enum) {
             .csi,
             .esc,
             .text,
+            .next_surface_input,
             .cursor_key,
             .search,
             .navigate_search,

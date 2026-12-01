@@ -776,6 +776,7 @@ fn actionCommands(action: Action.Key) []const Command {
         // common values that users tend to use.
         .csi,
         .esc,
+        .next_surface_input,
         .cursor_key,
         .set_font_size,
         .set_surface_title,

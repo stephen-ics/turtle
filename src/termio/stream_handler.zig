@@ -2028,33 +2028,30 @@ pub const StreamHandler = struct {
     }
 
     /// Tint the background for the given program status.
+    ///
+    /// Unlike a program changing the background itself (OSC 11), this
+    /// doesn't tell the surface about the new color. The app would repaint
+    /// the window around the terminal to match, the title bar included,
+    /// and a status belongs to one split, not to the window.
     fn setProgramStatus(
         self: *StreamHandler,
         state: terminal.osc.Command.ProgramStatus.State,
     ) void {
         if (!self.program_status_background.enabled) return;
 
-        const target: terminal.osc.color.Target = .{ .dynamic = .background };
-        const color = self.program_status_background.color(
+        if (self.program_status_background.color(
             state,
             self.terminal.colors.background.default,
-        ) orelse {
+        )) |color| {
+            self.terminal.colors.background.set(color);
+        } else {
             // Back to the normal background.
             self.terminal.colors.background.reset();
-            if (self.terminal.colors.background.default) |c| {
-                self.surfaceMessageWriter(.{ .color_change = .{
-                    .target = target,
-                    .color = c,
-                } });
-            }
-            return;
-        };
+        }
 
-        self.terminal.colors.background.set(color);
-        self.surfaceMessageWriter(.{ .color_change = .{
-            .target = target,
-            .color = color,
-        } });
+        self.queueRender() catch |err| {
+            log.warn("error queueing render for program status err={}", .{err});
+        };
     }
 
     /// The background colors used for program status reports (OSC 7501).

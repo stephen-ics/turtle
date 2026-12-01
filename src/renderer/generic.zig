@@ -183,6 +183,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// copy of `renderer.State.label`, taken in updateFrame.
         label: renderer.State.Label = .{},
 
+        /// Turtle: the terminal background and foreground the label was
+        /// last drawn against. Its own colors are mixed from them.
+        label_colors: [2]terminal.color.RGB = @splat(.{}),
+
         /// Set to true after the Kitty image placements are rebuilt. Like
         /// `cells_rebuilt`, this means the next frame must be drawn. This
         /// matters when the images change but no cell does, for example
@@ -1573,10 +1577,21 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             self.terminal_state.endUpdate();
 
             // Turtle: the label is drawn into the first row, so a new
-            // label means rebuilding our cells.
-            if (!critical.label.eql(&self.label)) {
-                self.label = critical.label;
-                self.terminal_state.dirty = .full;
+            // label means rebuilding our cells. So does a new background
+            // or foreground while a label is up, such as a status tint,
+            // because the label's colors are mixed from them.
+            {
+                const label_colors: [2]terminal.color.RGB = .{
+                    self.terminal_state.colors.background,
+                    self.terminal_state.colors.foreground,
+                };
+                const recolored = critical.label.len > 0 and
+                    !std.meta.eql(label_colors, self.label_colors);
+                if (recolored or !critical.label.eql(&self.label)) {
+                    self.label = critical.label;
+                    self.terminal_state.dirty = .full;
+                }
+                self.label_colors = label_colors;
             }
 
             // Outside the critical area we can update our links to contain

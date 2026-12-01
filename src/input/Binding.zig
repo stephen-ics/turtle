@@ -332,9 +332,9 @@ pub const Action = union(enum) {
     /// the error will currently only show up in logs.
     text: []const u8,
 
-    /// Turtle: type the specified text into the next tab or window that
-    /// opens, once its shell is up. Chain it with `new_tab` or `new_window`
-    /// to open one that runs a command:
+    /// Turtle: type the specified text into the next split, tab or window
+    /// that opens, once its shell is up. Chain it with `new_split`,
+    /// `new_tab` or `new_window` to open one that runs a command:
     ///
     ///     keybind = cmd+backslash=next_surface_input:htop\n
     ///     keybind = chain=new_tab

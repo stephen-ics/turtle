@@ -247,15 +247,18 @@ and `turtle-show --panel page.html` uses the side panel.
 
 ### A key that opens Claude Code
 
-`next_surface_input` is a keybind action that leaves text for the next tab
-or window to type once its shell is up. Chained with `new_tab` or
-`new_window`, it opens one that is already running a command:
+`next_surface_input` is a keybind action that leaves text for the next
+split, tab or window to type once its shell is up. Chained with the action
+that opens one, it gives a key that opens Claude Code: here in a new split
+with the tab laid out again as a grid, and in a new tab.
 
 ```
 keybind = cmd+backslash=next_surface_input:claude-as default\n
-keybind = chain=new_tab
+keybind = chain=new_split:auto
+keybind = chain=layout_splits:grid
+keybind = chain=goto_split:next
 keybind = cmd+shift+backslash=next_surface_input:claude-as default\n
-keybind = chain=new_window
+keybind = chain=new_tab
 ```
 
 The text uses the same escapes as the `text` action. It is dropped if

@@ -65,7 +65,7 @@ last_notification_digest: u64 = 0,
 
 /// Turtle: text for the next surface that opens to type once its shell is
 /// up, set by the `next_surface_input` binding action, and when it was set.
-/// It only counts for a couple of seconds, so that text meant for a tab
+/// It only counts for a couple of seconds, so that text meant for a split
 /// that never opened doesn't turn up in some later one.
 next_surface_input: [next_surface_input_max:0]u8 = @splat(0),
 next_surface_input_time: ?std.Io.Timestamp = null,

@@ -1421,7 +1421,7 @@ pub const Window = extern struct {
     ) callconv(.c) ?[*:0]const u8 {
         if (title_override_) |v| return glib.ext.dupeZ(u8, std.mem.span(v));
         if (title_) |v| return glib.ext.dupeZ(u8, std.mem.span(v));
-        return glib.ext.dupeZ(u8, "Ghostty");
+        return glib.ext.dupeZ(u8, "Turtle");
     }
 
     fn closureSubtitle(
@@ -2037,8 +2037,10 @@ pub const Window = extern struct {
         _: ?*glib.Variant,
         self: *Self,
     ) callconv(.c) void {
-        const name = "Ghostty";
-        const icon = "com.mitchellh.ghostty";
+        // Turtle is a fork of Ghostty. We credit and link to the upstream
+        // project but don't send bug reports there.
+        const name = "Turtle";
+        const icon = "com.turtleterm.turtle";
         const website = "https://ghostty.org";
 
         adw.showAboutDialog(
@@ -2046,13 +2048,11 @@ pub const Window = extern struct {
             "application-name",
             name,
             "developer-name",
-            i18n._("Ghostty Developers"),
+            i18n._("Turtle, a fork of Ghostty by the Ghostty Developers"),
             "application-icon",
             icon,
             "version",
             build_config.version_string.ptr,
-            "issue-url",
-            "https://github.com/ghostty-org/ghostty/issues",
             "website",
             website,
             @as(?*anyopaque, null),

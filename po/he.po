@@ -1,13 +1,13 @@
-# Hebrew translations for com.mitchellh.ghostty.
+# Hebrew translations for com.turtleterm.turtle.
 # Copyright (C) 2026 "Mitchell Hashimoto, Ghostty contributors"
-# This file is distributed under the same license as the com.mitchellh.ghostty package.
+# This file is distributed under the same license as the com.turtleterm.turtle package.
 # Sl (Shahaf Levi), Sl's Repository Ltd <ghostty@slsrepo.com>, 2026.
 # CraziestOwl <craziestowl@proton.me>, 2025.
 #
 #, fuzzy
 msgid ""
 msgstr ""
-"Project-Id-Version: com.mitchellh.ghostty\n"
+"Project-Id-Version: com.turtleterm.turtle\n"
 "Report-Msgid-Bugs-To: m@mitchellh.com\n"
 "POT-Creation-Date: 2026-11-21 21:09-0600\n"
 "PO-Revision-Date: 2026-08-13 19:14+0300\n"

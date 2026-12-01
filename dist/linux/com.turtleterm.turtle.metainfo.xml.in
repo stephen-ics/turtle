@@ -10,20 +10,18 @@
   <url type="contribute">https://github.com/ghostty-org/ghostty/blob/main/CONTRIBUTING.md</url>
   <url type="translate">https://github.com/ghostty-org/ghostty/blob/main/po/README_TRANSLATORS.md</url>
   <url type="vcs-browser">https://github.com/ghostty-org/ghostty</url>
-  <summary>Ghostty is a fast, feature-rich, and cross-platform terminal emulator</summary>
+  <summary>Turtle is a fork of the Ghostty terminal emulator with split layouts</summary>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
   <content_rating type="oars-1.1" />
-  <developer id="com.mitchellh">
-    <name>Mitchell Hashimoto</name>
+  <developer id="com.turtleterm">
+    <name>Turtle</name>
   </developer>
-  <update_contact>m@mitchellh.com</update_contact>
   <description>
     <p>
-      Ghostty is a terminal emulator that differentiates itself by being fast,
-      feature-rich, and native. While there are many excellent terminal
-      emulators available, they all force you to choose between speed,
-      features, or native UIs. Ghostty provides all three.
+      Turtle is a fork of Ghostty, a terminal emulator that differentiates
+      itself by being fast, feature-rich, and native. Turtle adds preset
+      split layouts that can be cycled with a keybind.
     </p>
   </description>
   <recommends>
@@ -38,7 +36,7 @@
     -->
     <display_length compare="ge">360</display_length>
   </requires>
-  <translation type="gettext">com.mitchellh.ghostty</translation>
+  <translation type="gettext">com.turtleterm.turtle</translation>
 
   <!--
     TODO: Generate manifest location data.
@@ -46,7 +44,7 @@
     Ref: https://docs.flathub.org/docs/for-app-authors/metainfo-guidelines#manifest-location
 
   <custom>
-    <value key="flathub::manifest">https://github.com/ghostty-org/ghostty/blob/<hash>/flatpak/com.mitchellh.ghostty.yml</value>
+    <value key="flathub::manifest">https://github.com/ghostty-org/ghostty/blob/<hash>/flatpak/com.turtleterm.turtle.yml</value>
   </custom>
   -->
 

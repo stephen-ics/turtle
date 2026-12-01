@@ -6300,7 +6300,7 @@ test "Terminal: caps zero-width codepoints attached to one cell" {
     );
 }
 
-// https://github.com/mitchellh/ghostty/issues/1400
+// https://github.com/turtleterm/turtle/issues/1400
 test "Terminal: print single very long line" {
     var t = try init(testing.io, testing.allocator, .{ .rows = 5, .cols = 5 });
     defer t.deinit(testing.allocator);
@@ -6555,7 +6555,7 @@ test "Terminal: print multicodepoint grapheme, disabled mode 2027" {
     var t = try init(testing.io, testing.allocator, .{ .cols = 80, .rows = 80 });
     defer t.deinit(testing.allocator);
 
-    // https://github.com/mitchellh/ghostty/issues/289
+    // https://github.com/turtleterm/turtle/issues/289
     // This is: 👨‍👩‍👧 (which may or may not render correctly)
     try t.print(0x1F468);
     try t.print(0x200D);
@@ -6725,7 +6725,7 @@ test "Terminal: print invalid VS16 non-grapheme" {
     var t = try init(testing.io, testing.allocator, .{ .cols = 80, .rows = 80 });
     defer t.deinit(testing.allocator);
 
-    // https://github.com/mitchellh/ghostty/issues/1482
+    // https://github.com/turtleterm/turtle/issues/1482
     try t.print('x');
     try t.print(0xFE0F);
 
@@ -6792,7 +6792,7 @@ test "Terminal: print multicodepoint grapheme, mode 2027" {
     // Enable grapheme clustering
     t.modes.set(.grapheme_cluster, true);
 
-    // https://github.com/mitchellh/ghostty/issues/289
+    // https://github.com/turtleterm/turtle/issues/289
     // This is: 👨‍👩‍👧 (which may or may not render correctly)
     try t.print(0x1F468);
     try t.print(0x200D);
@@ -7055,7 +7055,7 @@ test "Terminal: multicodepoint grapheme marks dirty on every codepoint" {
     // Enable grapheme clustering
     t.modes.set(.grapheme_cluster, true);
 
-    // https://github.com/mitchellh/ghostty/issues/289
+    // https://github.com/turtleterm/turtle/issues/289
     // This is: 👨‍👩‍👧 (which may or may not render correctly)
     try t.print(0x1F468);
     try testing.expect(t.isDirty(.{ .screen = .{ .x = 0, .y = 0 } }));
@@ -7752,7 +7752,7 @@ test "Terminal: print invalid VS16 grapheme" {
     // Enable grapheme clustering
     t.modes.set(.grapheme_cluster, true);
 
-    // https://github.com/mitchellh/ghostty/issues/1482
+    // https://github.com/turtleterm/turtle/issues/1482
     try t.print('x');
     try t.print(0xFE0F); // invalid VS16
 
@@ -7784,7 +7784,7 @@ test "Terminal: print invalid VS16 with second char" {
     // Enable grapheme clustering
     t.modes.set(.grapheme_cluster, true);
 
-    // https://github.com/mitchellh/ghostty/issues/1482
+    // https://github.com/turtleterm/turtle/issues/1482
     try t.print('x');
     try t.print(0xFE0F);
     try t.print('y');
@@ -7986,7 +7986,7 @@ test "Terminal: print invalid VS16 with second char (combining)" {
     // Enable grapheme clustering
     t.modes.set(.grapheme_cluster, true);
 
-    // https://github.com/mitchellh/ghostty/issues/1482
+    // https://github.com/turtleterm/turtle/issues/1482
     try t.print('n');
     try t.print(0xFE0F); // invalid VS16
     try t.print(0x0303); // combining tilde
@@ -8051,7 +8051,7 @@ test "Terminal: overwrite multicodepoint grapheme clears grapheme data" {
     // Enable grapheme clustering
     t.modes.set(.grapheme_cluster, true);
 
-    // https://github.com/mitchellh/ghostty/issues/289
+    // https://github.com/turtleterm/turtle/issues/289
     // This is: 👨‍👩‍👧 (which may or may not render correctly)
     try t.print(0x1F468);
     try t.print(0x200D);
@@ -8091,7 +8091,7 @@ test "Terminal: overwrite multicodepoint grapheme tail clears grapheme data" {
     // Enable grapheme clustering
     t.modes.set(.grapheme_cluster, true);
 
-    // https://github.com/mitchellh/ghostty/issues/289
+    // https://github.com/turtleterm/turtle/issues/289
     // This is: 👨‍👩‍👧 (which may or may not render correctly)
     try t.print(0x1F468);
     try t.print(0x200D);
@@ -18594,7 +18594,7 @@ test "Terminal: fullReset changes kitty dirty" {
     try testing.expect(t.screens.active.kitty_images.dirty != dirty);
 }
 
-// https://github.com/mitchellh/ghostty/issues/1607
+// https://github.com/turtleterm/turtle/issues/1607
 test "Terminal: fullReset clears alt screen kitty keyboard state" {
     var t = try init(testing.io, testing.allocator, .{ .cols = 10, .rows = 10 });
     defer t.deinit(testing.allocator);
@@ -18795,7 +18795,7 @@ test "Terminal: softReset palette" {
     try testing.expectEqual(color.default[200], t.colors.palette.current[200]);
 }
 
-// https://github.com/mitchellh/ghostty/issues/272
+// https://github.com/turtleterm/turtle/issues/272
 // This is also tested in depth in screen resize tests but I want to keep
 // this test around to ensure we don't regress at multiple layers.
 test "Terminal: resize less cols with wide char then print" {
@@ -18825,7 +18825,7 @@ test "Terminal: resize less cols without reflow cutting wide char tail" {
     try testing.expect(t.screens.active.pages.getCell(.{ .active = .{ .x = 1 } }).?.cell.isEmpty());
 }
 
-// https://github.com/mitchellh/ghostty/issues/723
+// https://github.com/turtleterm/turtle/issues/723
 // This was found via fuzzing so its highly specific.
 test "Terminal: resize with left and right margin set" {
     const alloc = testing.allocator;
@@ -18997,7 +18997,7 @@ test "Terminal: resize prompt redraw doesn't pile up prompts when zsh redraws" {
     }
 }
 
-// https://github.com/mitchellh/ghostty/issues/1343
+// https://github.com/turtleterm/turtle/issues/1343
 test "Terminal: resize with wraparound off" {
     const alloc = testing.allocator;
     const io_impl = testing.io;

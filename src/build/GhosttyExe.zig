@@ -12,7 +12,10 @@ install_step: *std.Build.Step.InstallArtifact,
 
 pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty {
     const exe: *std.Build.Step.Compile = b.addExecutable(.{
-        .name = "ghostty",
+        // Turtle: the executable is named after the fork so that it can be
+        // installed next to Ghostty. See `install` for the compatibility
+        // launcher.
+        .name = "turtle",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = cfg.target,
@@ -62,6 +65,17 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
 pub fn install(self: *const Ghostty) void {
     const b = self.install_step.step.owner;
     b.getInstallStep().dependOn(&self.install_step.step);
+
+    // Turtle: the shell integration scripts run `$GHOSTTY_BIN_DIR/ghostty`,
+    // so we install a small launcher under that name next to the real
+    // executable rather than patching every script.
+    if (self.exe.rootModuleTarget().os.tag != .windows) {
+        const compat = b.addInstallBinFile(
+            b.path("dist/linux/ghostty-compat.sh"),
+            "ghostty",
+        );
+        b.getInstallStep().dependOn(&compat.step);
+    }
 }
 
 /// If we're in NixOS but not in the shell environment then we issue

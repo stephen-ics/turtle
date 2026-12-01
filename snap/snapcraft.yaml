@@ -22,7 +22,7 @@ apps:
     command: bin/ghostty
     command-chain: [app/launcher]
     completer: share/bash-completion/completions/ghostty.bash
-    desktop: share/applications/com.mitchellh.ghostty.desktop
+    desktop: share/applications/com.turtleterm.turtle.desktop
     #refresh-mode: ignore-running # Store rejects this, needs fix in review-tools
     environment:
       PATH: /snap/ghostty/current/bin:/snap/ghostty/current/usr/bin:$PATH
@@ -110,7 +110,7 @@ parts:
         -fsys=libpng \
         -fsys=zlib
       cp -rp zig-out/* $CRAFT_PART_INSTALL/
-      sed -i 's|Icon=com.mitchellh.ghostty|Icon=${SNAP}/share/icons/hicolor/512x512/apps/com.mitchellh.ghostty.png|g' $CRAFT_PART_INSTALL/share/applications/com.mitchellh.ghostty.desktop
+      sed -i 's|Icon=com.turtleterm.turtle|Icon=${SNAP}/share/icons/hicolor/512x512/apps/com.turtleterm.turtle.png|g' $CRAFT_PART_INSTALL/share/applications/com.turtleterm.turtle.desktop
 
   libs:
     plugin: nil

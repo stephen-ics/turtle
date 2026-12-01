@@ -275,8 +275,8 @@ pub const Application = extern struct {
         // when the application initializes and establishes itself over D-Bus.
         // We must do it now since otherwise the application won't have a name
         // to identify as.
-        glib.setPrgname("Ghostty");
-        glib.setApplicationName("Ghostty");
+        glib.setPrgname("Turtle");
+        glib.setApplicationName("Turtle");
 
         // Log our GTK versions
         try gtk_version.logVersion();
@@ -2286,7 +2286,7 @@ const Action = struct {
 
         // Set a default title if we don't already have one
         const t = switch (n.title.len) {
-            0 => "Ghostty",
+            0 => "Turtle",
             else => n.title,
         };
 
@@ -2294,7 +2294,7 @@ const Action = struct {
         defer notification.unref();
         notification.setBody(n.body);
 
-        const icon = gio.ThemedIcon.new("com.mitchellh.ghostty");
+        const icon = gio.ThemedIcon.new("com.turtleterm.turtle");
         defer icon.unref();
         notification.setIcon(icon.as(gio.Icon));
         notification.setDefaultActionAndTargetValue(

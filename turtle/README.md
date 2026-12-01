@@ -122,6 +122,32 @@ printf '\e]777;notify;turtle-media;\a'
 
 This is in the macOS app only. On Linux the request is ignored.
 
+### Widgets beside a terminal
+
+Showing an HTML file the same way opens it as a widget: a live page in a
+panel that shares the split with the terminal. The terminal reflows to the
+room that is left, and the panel's left edge drags to resize it. The panel
+reloads when the file changes, so a program updates its widget by writing
+the file again. There is one widget per split. The buttons in the panel's
+header reload it, open it in your browser, and close it.
+
+```sh
+printf '\e]777;notify;turtle-media;/tmp/report.html\a'
+```
+
+The page is drawn over the terminal's background, with readable default
+text. Turtle gives it the terminal's colors as the CSS variables
+`--turtle-background` and `--turtle-foreground`. Files next to the HTML file
+load by relative path. Links to websites open in your browser.
+
+A page can call `sendPrompt(text)` to type a line into the terminal and
+press Enter, which is how a button in a widget answers the program that
+showed it. Only the local file that was shown can do this, not a frame
+inside it or a website, and control characters are removed so the text
+stays one line. Since that line runs as a command if the terminal is at a
+shell prompt, an HTML file gets the same trust as the program that asked to
+show it.
+
 ## Claude Code
 
 The `claude/` directory has four helpers and the files they need. Put the
@@ -171,6 +197,15 @@ the temporary directory and deletes them when the session ends.
 --clear` removes the thumbnails. Claude can run it too, which is how it can
 show you a video or a chart it made: tell it so in your `CLAUDE.md`, for
 example "to show me an image or a video, run `turtle-show <file>`".
+
+### Widgets from Claude
+
+`claude/skills/turtle-show` is a Claude Code skill that teaches Claude to
+show you things in Turtle: an image or a video it made, or a widget, which
+is a page it writes for a chart, a diagram, a mock-up or a set of choices.
+Buttons in a widget can send your choice back to Claude as your next
+message. Symlink the directory into `~/.claude/skills/`. A widget closes
+when the session ends.
 
 ### Several accounts
 

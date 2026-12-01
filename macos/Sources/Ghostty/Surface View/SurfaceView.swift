@@ -30,6 +30,37 @@ extension Ghostty {
         }
 
         var body: some View {
+            // Turtle: a widget shares the split with the terminal, which
+            // reflows to the room that is left.
+            GeometryReader { split in
+                HStack(spacing: 0) {
+                    terminal
+
+                    if let widget = surfaceView.widget {
+                        SurfaceWidgetPanel(
+                            widget: widget,
+                            availableWidth: split.size.width,
+                            background: ghostty.config.backgroundColor,
+                            onPrompt: { text in typePrompt(text) },
+                            onClose: { surfaceView.closeWidget() }
+                        )
+                    }
+                }
+            }
+        }
+
+        /// Turtle: type a line a widget sent into the terminal and press
+        /// Enter, as if the user had, then give the terminal the keyboard.
+        private func typePrompt(_ text: String) {
+            guard let surface = surfaceView.surfaceModel else { return }
+            surface.sendText(text)
+            surface.sendKeyEvent(.init(key: .enter, action: .press))
+            surface.sendKeyEvent(.init(key: .enter, action: .release))
+            surfaceView.window?.makeFirstResponder(surfaceView)
+        }
+
+        @ViewBuilder
+        private var terminal: some View {
             let center = NotificationCenter.default
 
             ZStack {

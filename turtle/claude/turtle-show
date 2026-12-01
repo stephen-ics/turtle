@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-# Show files next to a Turtle terminal: an image, a video, or anything else
-# Quick Look can open. Turtle keeps thumbnails of the newest ones in the top
-# right corner of the split. Clicking one opens it full size.
+# Show files next to a Turtle terminal.
+#
+# An image, a video, or anything else Quick Look can open becomes a
+# thumbnail in the top right corner of the split. Clicking it opens the file
+# full size. An HTML file opens as a widget: a live page in a panel beside
+# the terminal, which reloads whenever the file changes.
 #
 #   turtle-show <file>...
 #       Show the files.
 #
 #   turtle-show --clear
-#       Remove the thumbnails.
+#       Remove the thumbnails and close the widget.
 #
 #   turtle-show --hook
 #       For a Claude Code PostToolUse hook (see hooks.json): show every image
@@ -16,7 +19,8 @@
 #
 #   turtle-show --hook-end
 #       For a Claude Code SessionStart or SessionEnd hook: remove the
-#       thumbnails, and at the end delete the session's saved screenshots.
+#       thumbnails and the widget, and at the end delete the session's saved
+#       screenshots.
 #
 # From a shell or script with a terminal, this sends the request to it.
 # Without one, as when Claude Code runs it, the request goes to the terminal

@@ -58,6 +58,9 @@ extension Ghostty {
         /// Turtle: files a program in this terminal asked to show, oldest first.
         @Published private(set) var media: [MediaItem] = []
 
+        /// Turtle: the HTML file shown in a panel beside this terminal, if any.
+        @Published private(set) var widget: Widget?
+
         /// The most media kept per surface. Older items are dropped.
         private static let mediaLimit = 50
 
@@ -94,12 +97,15 @@ extension Ghostty {
             readonly = value
         }
 
-        /// Turtle: show the file at `path` in this surface's media tray. An
-        /// empty path clears the tray. Anything that isn't a readable file is
-        /// ignored, since the path comes from whatever runs in the terminal.
+        /// Turtle: show the file at `path` next to this terminal. An HTML file
+        /// opens as the widget in the panel beside it, and anything else goes
+        /// in the media tray. An empty path clears both. Anything that isn't
+        /// a readable file is ignored, since the path comes from whatever
+        /// runs in the terminal.
         func showMedia(path: String) {
             guard !path.isEmpty else {
                 media = []
+                widget = nil
                 return
             }
 
@@ -109,12 +115,24 @@ extension Ghostty {
                   !isDirectory.boolValue,
                   FileManager.default.isReadableFile(atPath: url.path) else { return }
 
+            if ["html", "htm"].contains(url.pathExtension.lowercased()) {
+                // Showing the same file again reloads it.
+                let revision = widget?.url == url ? (widget?.revision ?? 0) + 1 : 0
+                widget = Widget(url: url, revision: revision)
+                return
+            }
+
             // Showing a file again moves it to the front instead of repeating it.
             media.removeAll { $0.url == url }
             media.append(MediaItem(url: url))
             if media.count > Self.mediaLimit {
                 media.removeFirst(media.count - Self.mediaLimit)
             }
+        }
+
+        /// Turtle: close the widget panel.
+        func closeWidget() {
+            widget = nil
         }
 
         /// Triggers a brief highlight animation on this surface.

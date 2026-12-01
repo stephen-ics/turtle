@@ -175,7 +175,6 @@ extension Ghostty {
         }
     }
 
-    /// Enum used for resizing splits. This is the direction the split divider will move.
     /// The preset layout to rearrange splits into, or the direction to cycle
     /// through the presets. This maps to `ghostty_action_layout_splits_e`.
     enum SplitLayout {
@@ -203,6 +202,7 @@ extension Ghostty {
         }
     }
 
+    /// Enum used for resizing splits. This is the direction the split divider will move.
     enum SplitResizeDirection {
         case up, down, left, right
 

@@ -1165,6 +1165,22 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
         .child_exited => |v| self.childExited(v),
 
         .desktop_notification => |notification| {
+            // Turtle: a notification titled `turtle-media` names a file to
+            // show next to this terminal. It is not a notification to the
+            // user, so the notification setting and rate limit don't apply.
+            if (std.mem.eql(
+                u8,
+                std.mem.sliceTo(&notification.title, 0),
+                media_notification_title,
+            )) {
+                _ = try self.rt_app.performAction(
+                    .{ .surface = self },
+                    .show_media,
+                    .{ .path = std.mem.sliceTo(&notification.body, 0) },
+                );
+                return;
+            }
+
             if (!self.config.desktop_notifications) {
                 log.info("application attempted to display a desktop notification, but 'desktop-notifications' is disabled", .{});
                 return;
@@ -6824,6 +6840,12 @@ fn completeKittyClipboardRead(
         .data = try aw.toOwnedSlice(),
     } }, .unlocked);
 }
+
+/// The title of a desktop notification (OSC 9, OSC 777) that names a file
+/// to show next to the terminal rather than being shown to the user. The
+/// body is the absolute path of the file, at most 255 bytes, or empty to
+/// clear what is shown.
+pub const media_notification_title = "turtle-media";
 
 fn showDesktopNotification(self: *Surface, title: [:0]const u8, body: [:0]const u8) !void {
     // Wyhash is used to hash the contents of the desktop notification to limit

@@ -737,6 +737,11 @@ typedef struct {
   const char* body;
 } ghostty_action_desktop_notification_s;
 
+// apprt.action.ShowMedia.C
+typedef struct {
+  const char* path;
+} ghostty_action_show_media_s;
+
 // apprt.action.SetTitle.C
 typedef struct {
   const char* title;
@@ -1015,6 +1020,7 @@ typedef enum {
   GHOSTTY_ACTION_RENDER_INSPECTOR,
   GHOSTTY_ACTION_EXPORT_TERMINAL_IO,
   GHOSTTY_ACTION_DESKTOP_NOTIFICATION,
+  GHOSTTY_ACTION_SHOW_MEDIA,
   GHOSTTY_ACTION_SET_TITLE,
   GHOSTTY_ACTION_SET_TAB_TITLE,
   GHOSTTY_ACTION_SET_WINDOW_TITLE,
@@ -1072,6 +1078,7 @@ typedef union {
   ghostty_action_inspector_e inspector;
   ghostty_action_export_terminal_io_s export_terminal_io;
   ghostty_action_desktop_notification_s desktop_notification;
+  ghostty_action_show_media_s show_media;
   ghostty_action_set_title_s set_title;
   ghostty_action_set_title_s set_tab_title;
   ghostty_action_prompt_title_e prompt_title;

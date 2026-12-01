@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import SwiftUI
 import CoreText
+import Quartz
 import UserNotifications
 import GhosttyKit
 
@@ -839,6 +840,26 @@ extension Ghostty {
             DispatchQueue.main.async { [weak self] in
                 self?.viewDidChangeBackingProperties()
             }
+        }
+
+        // MARK: - Quick Look
+
+        // Turtle: the Quick Look panel asks the responder chain who controls
+        // it. The focused surface takes it whenever the media tray has opened
+        // something, and hands it the tray's items.
+
+        override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+            MediaPreview.shared.hasItems
+        }
+
+        override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+            panel.dataSource = MediaPreview.shared
+            panel.delegate = MediaPreview.shared
+        }
+
+        override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+            panel.dataSource = nil
+            panel.delegate = nil
         }
 
         // MARK: - NSView

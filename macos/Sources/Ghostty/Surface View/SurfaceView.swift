@@ -90,6 +90,21 @@ extension Ghostty {
                     }
                 }
 
+                // Turtle: thumbnails of what the program in the terminal showed us.
+                // They start below the label and the first row of its menu.
+                if !surfaceView.media.isEmpty {
+                    SurfaceMediaTray(
+                        items: surfaceView.media,
+                        topInset: surfaceView.cellSize.height * 2 + 8,
+                        onOpen: { item in
+                            MediaPreview.shared.show(surfaceView.media, selecting: item)
+                        },
+                        onClear: {
+                            surfaceView.showMedia(path: "")
+                        }
+                    )
+                }
+
                 // Show key state indicator for active key tables and/or pending key sequences
                 KeyStateIndicator(
                     keyTables: surfaceView.keyTables,

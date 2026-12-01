@@ -642,6 +642,9 @@ extension Ghostty {
             case GHOSTTY_ACTION_DESKTOP_NOTIFICATION:
                 showDesktopNotification(app, target: target, n: action.action.desktop_notification)
 
+            case GHOSTTY_ACTION_SHOW_MEDIA:
+                showMedia(app, target: target, v: action.action.show_media)
+
             case GHOSTTY_ACTION_SET_TITLE:
                 setTitle(app, target: target, v: action.action.set_title)
 
@@ -1618,6 +1621,28 @@ extension Ghostty {
             }
 
             return true
+        }
+
+        private static func showMedia(
+            _ app: ghostty_app_t,
+            target: ghostty_target_s,
+            v: ghostty_action_show_media_s) {
+            switch target.tag {
+            case GHOSTTY_TARGET_APP:
+                Ghostty.logger.warning("show media does nothing with an app target")
+                return
+
+            case GHOSTTY_TARGET_SURFACE:
+                guard let surface = target.target.surface else { return }
+                guard let surfaceView = self.surfaceView(from: surface) else { return }
+                guard let path = String(cString: v.path, encoding: .utf8) else { return }
+                DispatchQueue.main.async {
+                    surfaceView.showMedia(path: path)
+                }
+
+            default:
+                assertionFailure()
+            }
         }
 
         private static func showDesktopNotification(

@@ -14,6 +14,10 @@
           {
             "type": "command",
             "command": "turtle-label --claude-account"
+          },
+          {
+            "type": "command",
+            "command": "turtle-show --hook-end"
           }
         ]
       }
@@ -44,6 +48,10 @@
           {
             "type": "command",
             "command": "turtle-status working"
+          },
+          {
+            "type": "command",
+            "command": "turtle-show --hook"
           }
         ]
       }
@@ -99,6 +107,10 @@
           {
             "type": "command",
             "command": "turtle-label"
+          },
+          {
+            "type": "command",
+            "command": "turtle-show --hook-end"
           }
         ]
       }

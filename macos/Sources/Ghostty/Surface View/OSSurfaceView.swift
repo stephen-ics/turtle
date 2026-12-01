@@ -55,6 +55,12 @@ extension Ghostty {
         /// A message sent from `ghostty_surface_t` when a child process exited
         @Published private(set) var childExitedMessage: ChildExitedMessage?
 
+        /// Turtle: files a program in this terminal asked to show, oldest first.
+        @Published private(set) var media: [MediaItem] = []
+
+        /// The most media kept per surface. Older items are dropped.
+        private static let mediaLimit = 50
+
         var surface: ghostty_surface_t? {
             nil
         }
@@ -86,6 +92,29 @@ extension Ghostty {
         @objc private func ghosttyDidChangeReadonly(_ notification: Foundation.Notification) {
             guard let value = notification.userInfo?[Foundation.Notification.Name.ReadonlyKey] as? Bool else { return }
             readonly = value
+        }
+
+        /// Turtle: show the file at `path` in this surface's media tray. An
+        /// empty path clears the tray. Anything that isn't a readable file is
+        /// ignored, since the path comes from whatever runs in the terminal.
+        func showMedia(path: String) {
+            guard !path.isEmpty else {
+                media = []
+                return
+            }
+
+            let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue,
+                  FileManager.default.isReadableFile(atPath: url.path) else { return }
+
+            // Showing a file again moves it to the front instead of repeating it.
+            media.removeAll { $0.url == url }
+            media.append(MediaItem(url: url))
+            if media.count > Self.mediaLimit {
+                media.removeFirst(media.count - Self.mediaLimit)
+            }
         }
 
         /// Triggers a brief highlight animation on this surface.

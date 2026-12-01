@@ -104,9 +104,27 @@ letters, digits and `._@+-` in it, and items that break this are left out.
 read -r kind value <"$TURTLE_EVENTS"
 ```
 
+### Images and video next to a terminal
+
+A program in a terminal can ask Turtle to show a file. Turtle keeps
+thumbnails of the newest three in the top right corner of the split, under
+the label. Clicking one opens it in Quick Look, where the arrow keys step
+through everything that split was shown. Video files play there. Hovering
+over the thumbnails brings up a button that clears them.
+
+```sh
+# Show a file. The path must be absolute and at most 255 bytes.
+printf '\e]777;notify;turtle-media;/tmp/chart.png\a'
+
+# Clear what is shown
+printf '\e]777;notify;turtle-media;\a'
+```
+
+This is in the macOS app only. On Linux the request is ignored.
+
 ## Claude Code
 
-The `claude/` directory has three helpers and the files they need. Put the
+The `claude/` directory has four helpers and the files they need. Put the
 directory on your `PATH`, or symlink the scripts into a directory that is.
 
 ### Status colors for Claude Code
@@ -138,6 +156,21 @@ running in rather than asking Claude Code to. Claude Code drops what a
 `turtle-label some text` sets any label from a shell, `turtle-label --menu
 'a=First|b=Second' some text` gives it a menu, and `turtle-label` on its
 own removes it.
+
+### Seeing what Claude is looking at
+
+The same hooks show every image a tool call hands to Claude: a file it
+reads, a screenshot it takes through an MCP server. It appears as a
+thumbnail in the split, and clicking it shows you what Claude saw.
+`turtle-show` must be on your `PATH`, and needs `python3`.
+
+Screenshots only exist inside the conversation, so the hook saves them in
+the temporary directory and deletes them when the session ends.
+
+`turtle-show <file>...` shows any file from a shell, and `turtle-show
+--clear` removes the thumbnails. Claude can run it too, which is how it can
+show you a video or a chart it made: tell it so in your `CLAUDE.md`, for
+example "to show me an image or a video, run `turtle-show <file>`".
 
 ### Several accounts
 

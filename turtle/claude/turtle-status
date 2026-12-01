@@ -22,8 +22,32 @@ case "$state" in
     ;;
 esac
 
+# Print the terminal device of the nearest parent process that has one.
+parent_terminal() {
+  pid=$$
+  while [ "${pid:-0}" -gt 1 ]; do
+    name="$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')"
+    case "$name" in
+      "" | "?" | "??" | -) ;;
+      *)
+        if [ -w "/dev/$name" ]; then
+          echo "/dev/$name"
+          return 0
+        fi
+        ;;
+    esac
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+  done
+  return 1
+}
+
 if [ -t 1 ]; then
   printf '\033]777;notify;turtle-status;%s\007' "$state"
+elif [ "$state" = clear ] && terminal="$(parent_terminal)"; then
+  # The hooks clear the status when a session starts and ends, and Claude
+  # Code drops what a hook asks it to send at those two moments because its
+  # screen isn't up. So this one goes to the terminal Claude Code runs in.
+  printf '\033]777;notify;turtle-status;clear\007' >"$terminal"
 else
   # Claude Code hook output. The state is one of the fixed words above, so
   # it needs no JSON escaping.

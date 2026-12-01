@@ -205,6 +205,10 @@ pub const Action = union(Key) {
     /// Show a desktop notification.
     desktop_notification: DesktopNotification,
 
+    /// Turtle: show a file (an image, a video) to the user next to the
+    /// terminal that asked for it. An empty path clears what is shown.
+    show_media: ShowMedia,
+
     /// Set the title of the target to the requested value.
     set_title: SetTitle,
 
@@ -406,6 +410,7 @@ pub const Action = union(Key) {
         render_inspector,
         export_terminal_io,
         desktop_notification,
+        show_media,
         set_title,
         set_tab_title,
         set_window_title,
@@ -865,6 +870,33 @@ pub const DesktopNotification = struct {
             @typeName(@This()),
             value.title,
             value.body,
+        });
+    }
+};
+
+/// Turtle: a file to show to the user. See Action.show_media.
+pub const ShowMedia = struct {
+    /// The absolute path of the file, or empty to clear what is shown.
+    path: [:0]const u8,
+
+    // Sync with: ghostty_action_show_media_s
+    pub const C = extern struct {
+        path: [*:0]const u8,
+    };
+
+    pub fn cval(self: ShowMedia) C {
+        return .{ .path = self.path.ptr };
+    }
+
+    pub fn format(
+        value: @This(),
+        comptime _: []const u8,
+        _: std.fmt.Options,
+        writer: *std.Io.Writer,
+    ) !void {
+        try writer.print("{s}{{ path: {s} }}", .{
+            @typeName(@This()),
+            value.path,
         });
     }
 };

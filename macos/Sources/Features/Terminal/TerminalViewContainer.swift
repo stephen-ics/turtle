@@ -112,7 +112,7 @@ private class TerminalGlassView: NSView, ObservableObject {
         var body: some View {
             model.color
                 .glassEffect(
-                    model.glass,
+                    model.glass?.official ?? .identity,
                     in: RoundedRectangle(cornerRadius: model.cornerRadius)
                 )
         }
@@ -122,7 +122,12 @@ private class TerminalGlassView: NSView, ObservableObject {
         @Published var backgroundColor: Color = .clear
         @Published var backgroundOpacity: Double = 0
         @Published var cornerRadius: CGFloat = 0
-        @Published var glass: Glass = .identity
+
+        /// This is stored as our backport type rather than `Glass` because
+        /// XCTest realizes every class in the app at startup, and realizing a
+        /// class with a stored `Glass` crashes before macOS 26, where that
+        /// type doesn't exist. Nil is `Glass.identity`.
+        @Published var glass: BackportGlass?
 
         /// backgroundColor applied with backgroundOpacity
         var color: Color {
@@ -164,7 +169,7 @@ private class TerminalGlassView: NSView, ObservableObject {
 
     /// Configures the glass, tint color, corner radius.
     func configure(
-        glass: Glass,
+        glass: BackportGlass,
         backgroundColor: NSColor,
         backgroundOpacity: Double,
         cornerRadius: CGFloat?,
@@ -219,7 +224,7 @@ extension TerminalViewContainer {
         }
 
         effectView.configure(
-            glass: derivedConfig.glass.official,
+            glass: derivedConfig.glass,
             backgroundColor: derivedConfig.backgroundColor,
             backgroundOpacity: derivedConfig.backgroundOpacity,
             cornerRadius: derivedConfig.cornerRadius,

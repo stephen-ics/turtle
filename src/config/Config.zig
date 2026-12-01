@@ -1557,7 +1557,7 @@ title: ?[:0]const u8 = null,
 /// The class name must follow the requirements defined [in the GTK
 /// documentation](https://docs.gtk.org/gio/type_func.Application.id_is_valid.html).
 ///
-/// The default is `com.mitchellh.ghostty`.
+/// The default is `com.turtleterm.turtle`.
 ///
 /// This only affects GTK builds.
 class: ?[:0]const u8 = null,
@@ -6975,6 +6975,14 @@ pub const Keybinds = struct {
                 .{ .performable = true },
             );
 
+            // Cycle split layouts, matches Kitty's next_layout
+            try self.set.putFlags(
+                alloc,
+                .{ .key = .{ .unicode = 'l' }, .mods = .{ .ctrl = true, .shift = true } },
+                .{ .layout_splits = .next },
+                .{ .performable = true },
+            );
+
             // Viewport scrolling
             try self.set.put(
                 alloc,
@@ -7332,6 +7340,12 @@ pub const Keybinds = struct {
                 alloc,
                 .{ .key = .{ .unicode = '=' }, .mods = .{ .super = true, .ctrl = true } },
                 .{ .equalize_splits = {} },
+            );
+            try self.set.putFlags(
+                alloc,
+                .{ .key = .{ .unicode = 'l' }, .mods = .{ .super = true, .ctrl = true } },
+                .{ .layout_splits = .next },
+                .{ .performable = true },
             );
 
             // Jump to prompt, matches Terminal.app

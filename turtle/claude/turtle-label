@@ -1,0 +1,49 @@
+#!/bin/sh
+# Show a short label in the top right corner of a Turtle terminal.
+#
+#   turtle-label <text>
+#       Show <text>.
+#
+#   turtle-label
+#       Remove the label.
+#
+#   turtle-label --claude-account
+#       Show the email address of the Claude Code account in use. With
+#       `claude-as`, that is the account of the split it runs in.
+#
+# From a Claude Code hook (see hooks.json), this prints the JSON that asks
+# Claude Code to send the label to the terminal, for the same reason as
+# turtle-status. From a shell or script with a terminal, it sends the label
+# directly.
+
+# The email address Claude Code is logged in with. Claude Code keeps it in
+# .claude.json, which is in the config directory when CLAUDE_CONFIG_DIR is
+# set and in the home directory otherwise.
+claude_account() {
+  if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+    file="$CLAUDE_CONFIG_DIR/.claude.json"
+  else
+    file="$HOME/.claude.json"
+  fi
+  [ -r "$file" ] || return 0
+  sed -n 's/.*"emailAddress"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" | head -n 1
+}
+
+case "${1:-}" in
+  -h | --help)
+    sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2
+    exit 2
+    ;;
+  --claude-account) text="$(claude_account)" ;;
+  *) text="$*" ;;
+esac
+
+# Keep printable ASCII other than the double quote and the backslash. That
+# is all Turtle shows, and what is left needs no JSON escaping below.
+text="$(printf '%s' "$text" | LC_ALL=C tr -cd ' !#-[]-~')"
+
+if [ -t 1 ]; then
+  printf '\033]777;notify;turtle-label;%s\007' "$text"
+else
+  printf '{"terminalSequence":"\\u001b]777;notify;turtle-label;%s\\u0007"}\n' "$text"
+fi

@@ -70,10 +70,25 @@ printf '\e]7501;state=blocked\e\\'
 printf '\e]777;notify;turtle-status;blocked\a'
 ```
 
+### Label in the top right corner
+
+A program can put a short label over the top right corner of its split. It
+is drawn over the end of the first row, so whatever the terminal has in
+those cells is hidden while the label is up.
+
+```sh
+# Show a label. An empty label removes it.
+printf '\e]777;notify;turtle-label;staging\a'
+printf '\e]777;notify;turtle-label;\a'
+```
+
+The label is plain ASCII, at most 64 characters, and never wider than half
+the split. Longer labels lose their end.
+
 ## Claude Code
 
-The `claude/` directory has two helpers. Put the directory on your `PATH`, or
-symlink the two scripts into a directory that is.
+The `claude/` directory has three helpers. Put the directory on your `PATH`,
+or symlink the scripts into a directory that is.
 
 ### Status colors for Claude Code
 
@@ -88,6 +103,17 @@ Claude Code hooks cannot write to the terminal themselves. They return a
 sequence for Claude Code to send, and Claude Code only passes on a few kinds,
 which is why `turtle-status` uses the notification form. This works in
 interactive sessions only, not with `claude -p`.
+
+### Which account a split is using
+
+The same hooks label each split running Claude Code with the email address
+of the account it is logged in as, using `turtle-label --claude-account`.
+The label goes up when a session starts and comes down when it ends, so
+after `/login` it shows the old account until the next session.
+`turtle-label` must be on your `PATH` too.
+
+`turtle-label some text` sets any label from a shell, and `turtle-label` on
+its own removes it.
 
 ### Several accounts
 

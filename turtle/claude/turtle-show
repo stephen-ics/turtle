@@ -28,6 +28,10 @@
 #       the tool call handed to Claude, such as a file it read or a
 #       screenshot it took. The hook's JSON is read from standard input.
 #
+#   turtle-show --hook-prompt
+#       For a Claude Code UserPromptSubmit hook: show the images you pasted
+#       into the prompt, by their `[Image #1]` marks.
+#
 #   turtle-show --hook-end
 #       For a Claude Code SessionStart or SessionEnd hook: close the
 #       panel, and delete saved screenshots that are a few days old.
@@ -166,7 +170,7 @@ def request(path, session="shared", anchors=(), panel=False):
         return full
     parts = ["thumb=" + thumb, "full=" + full]
     for anchor in anchors:
-        anchor = re.sub(r"[^A-Za-z0-9 _.()-]", "", anchor)[:40]
+        anchor = re.sub(r"[^A-Za-z0-9 _.()#\[\]-]", "", anchor)[:40]
         if anchor.strip():
             parts.append("anchor=" + anchor)
     return "|".join(parts)
@@ -283,6 +287,103 @@ def hook():
     send_from_hook(bodies)
 
 
+def hook_prompt():
+    """Show the images pasted into a prompt.
+
+    Claude Code keeps a pasted image nowhere but in the conversation's
+    transcript, and writes it there after this hook has run. So the hook
+    only starts a helper, which waits for the prompt to show up in the
+    transcript, saves its images and shows them."""
+    try:
+        event = json.load(sys.stdin)
+    except ValueError:
+        return
+    prompt = event.get("prompt")
+    transcript = event.get("transcript_path")
+    prompt_id = event.get("prompt_id")
+    if not (isinstance(prompt, str) and "[Image #" in prompt):
+        return
+    if not (isinstance(transcript, str) and isinstance(prompt_id, str)):
+        return
+    device = parent_terminal()
+    if device is None:
+        return
+    subprocess.Popen(
+        [
+            sys.executable, os.path.abspath(__file__), "--pasted",
+            transcript, prompt_id, str(event.get("session_id") or "shared"), device,
+        ],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+# How much of the end of a transcript is searched for a prompt. A pasted
+# image is in there in full, so it has to be generous.
+TRANSCRIPT_TAIL = 48 * 1024 * 1024
+
+
+def pasted_images(transcript, prompt_id):
+    """The images of the prompt with this id, as (paste number, media
+    type, base64 data), or None if the transcript doesn't have it yet."""
+    try:
+        with open(transcript, "rb") as file:
+            file.seek(0, os.SEEK_END)
+            file.seek(max(0, file.tell() - TRANSCRIPT_TAIL))
+            lines = file.read().split(b"\n")
+    except OSError:
+        return None
+    needle = prompt_id.encode()
+    for line in reversed(lines):
+        if needle not in line or b'"image"' not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if record.get("type") != "user" or record.get("promptId") != prompt_id:
+            continue
+        content = (record.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        found = []
+        images_in(content, found)
+        numbers = record.get("imagePasteIds")
+        if not isinstance(numbers, list) or len(numbers) != len(found):
+            numbers = list(range(1, len(found) + 1))
+        return [(number, kind, data) for number, (kind, data) in zip(numbers, found)]
+    return None
+
+
+def pasted(transcript, prompt_id, session, device):
+    images = None
+    deadline = time.time() + 8
+    while images is None and time.time() < deadline:
+        time.sleep(0.25)
+        images = pasted_images(transcript, prompt_id)
+    if not images:
+        return
+
+    bodies = []
+    name = re.sub(r"[^A-Za-z0-9-]", "", prompt_id)[-12:]
+    for number, media_type, data in images[:8]:
+        extension = EXTENSIONS.get(media_type)
+        if extension is None or not isinstance(data, str):
+            continue
+        try:
+            content = base64.b64decode(data, validate=False)
+        except ValueError:
+            continue
+        target = os.path.join(cache_dir(session), "pasted-%s-%s.%s" % (name, number, extension))
+        with open(target, "wb") as file:
+            file.write(content)
+        # Claude Code shows a pasted image as this mark in the prompt.
+        bodies.append(request(target, session, ["[Image #%s]" % number]))
+    if bodies:
+        with open(device, "w") as terminal:
+            terminal.write("".join(sequence(b) for b in bodies))
+
+
 # How long saved screenshots and thumbnails are kept, in seconds. They stay
 # after their session so that a thumbnail still in the scrollback opens.
 CACHE_LIFETIME = 3 * 24 * 60 * 60
@@ -321,7 +422,7 @@ def in_turtle():
 
 def usage():
     print(
-        "usage: turtle-show [--rows <n>] [--panel] <file>... | --clear | --hook | --hook-end",
+        "usage: turtle-show [--rows <n>] [--panel] <file>... | --clear | --hook | --hook-prompt | --hook-end",
         file=sys.stderr,
     )
     sys.exit(2)
@@ -334,13 +435,17 @@ MAX_ROWS = 80
 def main(args):
     if not args or args[0] in ("-h", "--help"):
         usage()
-    if args[0] in ("--hook", "--hook-end"):
+    if args[0] in ("--hook", "--hook-end", "--hook-prompt"):
         if not in_turtle():
             return
         if args[0] == "--hook":
             hook()
+        elif args[0] == "--hook-prompt":
+            hook_prompt()
         else:
             hook_end()
+    elif args[0] == "--pasted" and len(args) == 5:
+        pasted(*args[1:])
     elif args[0] == "--clear":
         send_direct([""])
     else:

@@ -226,8 +226,12 @@ the conversation at the end of the tool call's line, and clicking it shows
 you what Claude saw. `turtle-show` must be on your `PATH`, and needs
 `python3` and, for making the thumbnails, macOS.
 
-Screenshots only exist inside the conversation, so the hook saves them in
-the temporary directory. They are deleted after a few days.
+The images you paste into a prompt are shown the same way, at the end of
+the line with their `[Image #1]` mark.
+
+Screenshots and pasted images only exist inside the conversation, so the
+hooks save them in the temporary directory. They are deleted after a few
+days.
 
 `turtle-show <file>...` shows any file from a shell. Claude can run it too,
 which is how it shows you a video or a chart it made. The `turtle-show`

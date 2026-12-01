@@ -11,10 +11,13 @@
 #       Show the email address of the Claude Code account in use. With
 #       `claude-as`, that is the account of the split it runs in.
 #
-# From a Claude Code hook (see hooks.json), this prints the JSON that asks
-# Claude Code to send the label to the terminal, for the same reason as
-# turtle-status. From a shell or script with a terminal, it sends the label
-# directly.
+# From a shell or script with a terminal, this sends the label to it.
+#
+# A Claude Code hook (see hooks.json) has no terminal of its own, so the
+# label goes to the terminal Claude Code itself is running in. It can't go
+# through Claude Code the way turtle-status does: Claude Code drops what a
+# SessionStart hook asks it to send, because its screen isn't up yet. If no
+# terminal is found, this falls back to asking Claude Code anyway.
 
 # The email address Claude Code is logged in with. Claude Code keeps it in
 # .claude.json, which is in the config directory when CLAUDE_CONFIG_DIR is
@@ -27,6 +30,25 @@ claude_account() {
   fi
   [ -r "$file" ] || return 0
   sed -n 's/.*"emailAddress"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" | head -n 1
+}
+
+# Print the terminal device of the nearest parent process that has one.
+parent_terminal() {
+  pid=$$
+  while [ "${pid:-0}" -gt 1 ]; do
+    name="$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')"
+    case "$name" in
+      "" | "?" | "??" | -) ;;
+      *)
+        if [ -w "/dev/$name" ]; then
+          echo "/dev/$name"
+          return 0
+        fi
+        ;;
+    esac
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+  done
+  return 1
 }
 
 case "${1:-}" in
@@ -44,6 +66,8 @@ text="$(printf '%s' "$text" | LC_ALL=C tr -cd ' !#-[]-~')"
 
 if [ -t 1 ]; then
   printf '\033]777;notify;turtle-label;%s\007' "$text"
+elif terminal="$(parent_terminal)"; then
+  printf '\033]777;notify;turtle-label;%s\007' "$text" >"$terminal"
 else
   printf '{"terminalSequence":"\\u001b]777;notify;turtle-label;%s\\u0007"}\n' "$text"
 fi

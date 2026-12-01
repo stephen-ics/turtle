@@ -112,6 +112,10 @@ The label goes up when a session starts and comes down when it ends, so
 after `/login` it shows the old account until the next session.
 `turtle-label` must be on your `PATH` too.
 
+Unlike `turtle-status`, `turtle-label` writes to the terminal Claude Code is
+running in rather than asking Claude Code to. Claude Code drops what a
+`SessionStart` hook asks it to send, because its screen isn't up yet.
+
 `turtle-label some text` sets any label from a shell, and `turtle-label` on
 its own removes it.
 

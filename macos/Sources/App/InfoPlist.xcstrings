@@ -1,0 +1,18 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "CFBundleName" : {
+      "comment" : "Bundle name. Xcode generates CFBundleName from PRODUCT_NAME (Ghostty) and ignores the key in Ghostty-Info.plist, so the Turtle name is set here.",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turtle"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

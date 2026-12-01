@@ -1870,6 +1870,10 @@ pub const StreamHandler = struct {
             self.setLabel(body);
             return;
         }
+        if (std.mem.eql(u8, title, label_menu_notification_title)) {
+            self.setLabelMenu(body);
+            return;
+        }
 
         self.surfaceMessageWriter(.{
             .desktop_notification = .init(title, body),
@@ -1886,15 +1890,37 @@ pub const StreamHandler = struct {
     /// The body is the label.
     pub const label_notification_title = "turtle-label";
 
+    /// The title of a desktop notification that sets the menu the label
+    /// opens when it is clicked. The body is the items, in the form
+    /// `value=title|value=title`.
+    pub const label_menu_notification_title = "turtle-label-menu";
+
     /// Set the label the renderer draws over the top right corner of the
     /// terminal. Empty text removes it.
     fn setLabel(self: *StreamHandler, text: []const u8) void {
-        const label: renderer.State.Label = .init(text);
+        var label: renderer.State.Label = .init(text);
+        // The menu stays with the label until the label is removed.
+        if (label.len > 0) label.menu = self.renderer_state.label.menu;
+        self.replaceLabel(&label);
+    }
+
+    /// Set the menu the label opens when it is clicked. No items makes the
+    /// label unclickable again.
+    fn setLabelMenu(self: *StreamHandler, text: []const u8) void {
+        var label = self.renderer_state.label;
+        label.menu = .init(text);
+        self.replaceLabel(&label);
+    }
+
+    fn replaceLabel(self: *StreamHandler, label: *const renderer.State.Label) void {
         if (label.eql(&self.renderer_state.label)) return;
 
         // We hold the renderer state mutex while handling the stream, so
-        // the renderer sees the new label on its next frame.
-        self.renderer_state.label = label;
+        // the renderer sees the new label on its next frame. An open menu
+        // is closed because its items may have just changed under the
+        // pointer.
+        self.renderer_state.label = label.*;
+        self.renderer_state.label_menu = .{};
         self.queueRender() catch |err| {
             log.warn("error queueing render for label err={}", .{err});
         };

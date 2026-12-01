@@ -68,6 +68,11 @@ const max_active_key_tables = 8;
 /// values.
 id: u64,
 
+/// Turtle: the path of the pipe that a program in this surface can read to
+/// learn what the user chose from the menu of its label. The program finds
+/// it in `TURTLE_EVENTS`. See `labelMenuChosen`. Null if it couldn't be made.
+events_path: ?[:0]const u8 = null,
+
 /// Allocator
 alloc: Allocator,
 
@@ -260,6 +265,13 @@ const Mouse = struct {
     /// The last x/y in the cursor position for links. We use this to
     /// only process link hover events when the mouse actually moves cells.
     link_point: ?terminal.point.Coordinate = null,
+
+    /// Turtle: true while the left button is held after being pressed on
+    /// the corner label or its menu, so that its release is theirs too.
+    label_press: bool = false,
+
+    /// Turtle: true if the pointer is over the corner label or its menu.
+    over_label: bool = false,
 
     /// Return the left-click pin only if it still belongs to the active screen.
     fn activeLeftClickPin(self: *const Mouse, screens: *const terminal.ScreenSet) ?*terminal.Pin {
@@ -681,6 +693,12 @@ pub fn init(
                 std.mem.print(&buf, "0x{x:0>16}", .{self.id}) catch unreachable,
             );
 
+            // Turtle: where programs hear what was chosen from the menu
+            // of their label.
+            if (self.createEventsPipe()) |path| {
+                try env.put("TURTLE_EVENTS", path);
+            }
+
             break :termio_env env;
         };
 
@@ -869,6 +887,12 @@ pub fn deinit(self: *Surface) void {
 
     // Clean up our font grid
     self.app.font_grid_set.deref(self.font_grid_key);
+
+    // Turtle: remove our events pipe
+    if (self.events_path) |path| {
+        if (comptime builtin.target.os.tag != .windows) _ = std.c.unlink(path);
+        self.alloc.free(path);
+    }
 
     // Clean up our render state
     if (self.renderer_state.preedit) |p| self.alloc.free(p.codepoints);
@@ -3944,6 +3968,9 @@ pub fn mouseButtonCallback(
     // Update our modifiers if they changed
     self.modsChanged(mods);
 
+    // Turtle: clicks on the corner label and its menu are ours.
+    if (self.labelMouseButton(action, button)) return true;
+
     // This is set to true if the terminal is allowed to capture the shift
     // modifier. Note we can do this more efficiently probably with less
     // locking/unlocking but clicking isn't that frequent enough to be a
@@ -4729,6 +4756,9 @@ pub fn cursorPosCallback(
     // The mouse position in the viewport
     const pos_vp = self.posToViewport(pos.x, pos.y);
 
+    // Turtle: over the corner label and its menu the pointer is ours.
+    if (try self.labelMouseMove(pos_vp, pos.x < 0 or pos.y < 0)) return;
+
     // We always reset the over link status because it will be reprocessed
     // below. But we need the old value to know if we need to undo mouse
     // shape changes.
@@ -4890,6 +4920,178 @@ pub fn colorSchemeCallback(self: *Surface, scheme: apprt.ColorScheme) !void {
 
     // If mode 2031 is on, then we report the change live.
     self.queueIo(.{ .color_scheme_report = .{ .force = false } }, .unlocked);
+}
+
+extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+
+/// Turtle: make the pipe behind `events_path`. Returns its path, or null
+/// if it couldn't be made, which only costs the label its menu.
+fn createEventsPipe(self: *Surface) ?[:0]const u8 {
+    if (comptime builtin.target.os.tag == .windows) return null;
+
+    const path = std.fmt.allocPrintSentinel(
+        self.alloc,
+        "{s}/turtle-events-{x:0>16}",
+        .{ global.tmpDirPath(), self.id },
+        0,
+    ) catch return null;
+
+    // One may be left from a surface that had this id and didn't get to
+    // clean up.
+    _ = std.c.unlink(path);
+    if (mkfifo(path, 0o600) != 0) {
+        log.warn("error creating events pipe path={s}", .{path});
+        self.alloc.free(path);
+        return null;
+    }
+
+    self.events_path = path;
+    return path;
+}
+
+/// Turtle: tell the program in this surface that the user chose an item
+/// from the menu of its label, by writing the line `label-menu <value>` to
+/// the events pipe.
+///
+/// This is how a click reaches a program without anything being typed
+/// into it: only a program that set out to listen hears it, and it works
+/// whatever the program is in the middle of. If nothing is listening the
+/// choice is dropped.
+fn labelMenuChosen(self: *Surface, value: []const u8) void {
+    if (comptime builtin.target.os.tag == .windows) return;
+    const path = self.events_path orelse return;
+
+    // Opening a pipe for writing without blocking fails unless something
+    // has it open for reading.
+    const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .NONBLOCK = true });
+    if (fd < 0) {
+        log.info("label menu choice dropped, nothing is reading {s}", .{path});
+        return;
+    }
+    defer _ = std.c.close(fd);
+
+    var buf: [16 + rendererpkg.State.Label.Menu.Item.max_value]u8 = undefined;
+    const line = std.mem.print(&buf, "label-menu {s}\n", .{value}) catch return;
+    _ = std.c.write(fd, line.ptr, line.len);
+}
+
+/// Turtle: handle a mouse button on the corner label or its menu. Returns
+/// true if the event was theirs, in which case it must go no further.
+///
+/// Pressing the label opens or closes its menu. Releasing over an item
+/// chooses it, whether the press was on the item or on the label, as with
+/// any menu. Pressing anywhere else closes the menu and does nothing more.
+fn labelMouseButton(
+    self: *Surface,
+    action: input.MouseButtonState,
+    button: input.MouseButton,
+) bool {
+    if (button != .left) return false;
+
+    // A release is only ours if its press was.
+    if (action == .release and !self.mouse.label_press) return false;
+
+    const pos = self.rt_surface.getCursorPos() catch return false;
+    const pos_vp = self.posToViewport(pos.x, pos.y);
+    const grid = self.size.grid();
+
+    var chosen: ?rendererpkg.State.Label.Menu.Item = null;
+    {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        const state = &self.renderer_state;
+
+        const hit: rendererpkg.State.Label.Hit = if (pos.x < 0 or pos.y < 0)
+            .none
+        else
+            state.label.hit(
+                state.label_menu.open,
+                grid.columns,
+                grid.rows,
+                pos_vp.x,
+                pos_vp.y,
+            );
+
+        switch (action) {
+            .press => switch (hit) {
+                .label => state.label_menu = .{ .open = !state.label_menu.open },
+                .item => |i| state.label_menu.hover = i,
+                .none => {
+                    if (!state.label_menu.open) return false;
+                    state.label_menu = .{};
+                },
+            },
+
+            .release => switch (hit) {
+                .item => |i| {
+                    chosen = state.label.menu.items[i];
+                    state.label_menu = .{};
+                },
+                .label, .none => {},
+            },
+        }
+    }
+
+    self.mouse.label_press = action == .press;
+    self.queueRender() catch {};
+    if (chosen) |*item| self.labelMenuChosen(item.value());
+    return true;
+}
+
+/// Turtle: track the pointer over the corner label and its menu. Returns
+/// true if it is over them, in which case the move must go no further.
+fn labelMouseMove(
+    self: *Surface,
+    pos_vp: terminal.point.Coordinate,
+    outside: bool,
+) !bool {
+    // A drag that began somewhere else, such as a selection, isn't ours
+    // even when it passes over the label.
+    const left = self.mouse.click_state[@intCast(@backingInt(input.MouseButton.left))];
+    const ours = !outside and (left != .press or self.mouse.label_press);
+
+    const grid = self.size.grid();
+    var changed = false;
+    const over = over: {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        const state = &self.renderer_state;
+
+        const hit: rendererpkg.State.Label.Hit = if (!ours)
+            .none
+        else
+            state.label.hit(
+                state.label_menu.open,
+                grid.columns,
+                grid.rows,
+                pos_vp.x,
+                pos_vp.y,
+            );
+
+        const hover: ?u8 = switch (hit) {
+            .item => |i| i,
+            .label, .none => null,
+        };
+        if (!std.meta.eql(state.label_menu.hover, hover)) {
+            state.label_menu.hover = hover;
+            changed = true;
+        }
+
+        break :over hit != .none;
+    };
+
+    if (changed) try self.queueRender();
+
+    if (over != self.mouse.over_label) {
+        self.mouse.over_label = over;
+        _ = try self.rt_app.performAction(
+            .{ .surface = self },
+            .mouse_shape,
+            if (over) .pointer else self.io.terminal.mouse_shape,
+        );
+    }
+
+    return over;
 }
 
 pub fn posToViewport(self: Surface, xpos: f64, ypos: f64) terminal.point.Coordinate {

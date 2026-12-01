@@ -183,6 +183,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// copy of `renderer.State.label`, taken in updateFrame.
         label: renderer.State.Label = .{},
 
+        /// Turtle: our copy of `renderer.State.label_menu`.
+        label_menu: renderer.State.LabelMenu = .{},
+
         /// Turtle: the terminal background and foreground the label was
         /// last drawn against. Its own colors are mixed from them.
         label_colors: [2]terminal.color.RGB = @splat(.{}),
@@ -1412,6 +1415,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 scrollbar: terminal.Scrollbar,
                 overlay_features: []const Overlay.Feature,
                 label: renderer.State.Label,
+                label_menu: renderer.State.LabelMenu,
             };
 
             // Update all our data as tightly as possible within the mutex.
@@ -1568,6 +1572,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .scrollbar = scrollbar,
                     .overlay_features = overlay_features,
                     .label = state.label,
+                    .label_menu = state.label_menu,
                 };
             };
 
@@ -1576,10 +1581,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // render state (e.g. rebuildCells).
             self.terminal_state.endUpdate();
 
-            // Turtle: the label is drawn into the first row, so a new
-            // label means rebuilding our cells. So does a new background
-            // or foreground while a label is up, such as a status tint,
-            // because the label's colors are mixed from them.
+            // Turtle: the label and its menu are drawn into the first
+            // rows, so a change to either means rebuilding our cells. So
+            // does a new background or foreground while a label is up,
+            // such as a status tint, because the label's colors are mixed
+            // from them.
             {
                 const label_colors: [2]terminal.color.RGB = .{
                     self.terminal_state.colors.background,
@@ -1587,8 +1593,12 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 };
                 const recolored = critical.label.len > 0 and
                     !std.meta.eql(label_colors, self.label_colors);
-                if (recolored or !critical.label.eql(&self.label)) {
+                if (recolored or
+                    !critical.label.eql(&self.label) or
+                    !std.meta.eql(critical.label_menu, self.label_menu))
+                {
                     self.label = critical.label;
+                    self.label_menu = critical.label_menu;
                     self.terminal_state.dirty = .full;
                 }
                 self.label_colors = label_colors;
@@ -2746,10 +2756,14 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 };
             } else null;
 
-            // Turtle: the label is part of the first row's cells, so it is
-            // added again whenever that row is rebuilt, and only then. This
-            // has to be read here because the loop below clears the flag.
-            const label_rebuild = row_len > 0 and (rebuild or row_dirty[0]);
+            // Turtle: the label and its menu are part of the first rows'
+            // cells, so each row of them is added again whenever that row
+            // is rebuilt, and only then. This has to be read here because
+            // the loop below clears the flags.
+            var label_rebuild: [1 + renderer.State.Label.Menu.max_items]bool = @splat(false);
+            for (&label_rebuild, 0..) |*v, y| {
+                if (y < row_len) v.* = rebuild or row_dirty[y];
+            }
 
             for (
                 0..,
@@ -2790,7 +2804,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 };
             }
 
-            if (label_rebuild) self.addLabel();
+            self.addLabel(&label_rebuild);
 
             // Setup our cursor rendering information.
             cursor: {
@@ -3660,61 +3674,94 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             }, cursor_style);
         }
 
-        /// Turtle: draw the label over the end of the first row, in place
-        /// of whatever the terminal has there. The first row must have
-        /// just been rebuilt, otherwise the label is added a second time.
-        fn addLabel(self: *Self) void {
-            const text = self.label.text();
-            if (text.len == 0) return;
-
-            // The label is the text with a blank cell on either side. It
-            // gets at most half the columns so that a narrow terminal
-            // keeps most of its first row, and loses its end if that is
-            // not enough.
+        /// Turtle: draw the label over the end of the first row and, if it
+        /// is open, its menu over the ends of the rows below, in place of
+        /// whatever the terminal has there. Only the rows marked in
+        /// `rebuilt` are drawn. They must have just been rebuilt, otherwise
+        /// they are drawn a second time on top of the first.
+        fn addLabel(self: *Self, rebuilt: []const bool) void {
             const cols: usize = self.cells.size.columns;
-            const max_width = cols / 2;
-            if (max_width < 3) return;
-            const len = @min(text.len, max_width - 2);
-            const width = len + 2;
-            const start = cols - width;
+            const rows: usize = self.cells.size.rows;
+            const label_span = self.label.span(cols) orelse return;
+            const menu = &self.label.menu;
+            const open = self.label_menu.open and menu.len > 0;
 
-            // Remove what the row put in the cells we're about to cover.
-            const row = &self.cells.fg_rows[1];
+            // Backgrounds and text that stand out a little from the
+            // terminal's own, whatever the theme or status tint. What the
+            // pointer is on, and the label while its menu is open, stand
+            // out more.
+            const colors = &self.terminal_state.colors;
+            const bg = labelColor(colors.background, colors.foreground, 0.22);
+            const bg_active = labelColor(colors.background, colors.foreground, 0.42);
+            const fg = labelColor(colors.background, colors.foreground, 0.9);
+
+            if (rebuilt[0]) {
+                self.labelRow(0, label_span.x, if (open) bg_active else bg);
+                self.labelText(0, label_span.x + 1, self.label.text()[0..label_span.text_len], fg);
+                // A marker that there is a menu to open.
+                if (menu.len > 0) self.addLabelCell(0x25BE, cols - 2, 0, fg) catch {};
+            }
+
+            if (!open) return;
+            const menu_span = menu.span(cols, rows) orelse return;
+            for (menu.slice()[0..menu_span.count], 0..) |*item, i| {
+                const y = i + 1;
+                if (y >= rebuilt.len or !rebuilt[y]) continue;
+                const hover = if (self.label_menu.hover) |h| h == i else false;
+                const title = item.title();
+                self.labelRow(y, menu_span.x, if (hover) bg_active else bg);
+                self.labelText(
+                    y,
+                    menu_span.x + 1,
+                    title[0..@min(title.len, menu_span.width - 2)],
+                    fg,
+                );
+            }
+        }
+
+        /// Turtle: take over the cells of row `y` from column `x` to the
+        /// right edge: remove what the row put there and fill them with a
+        /// background.
+        fn labelRow(self: *Self, y: usize, x: usize, bg: terminal.color.RGB) void {
+            const row = &self.cells.fg_rows[y + 1];
             var kept: usize = 0;
             for (row.items) |cell| {
-                if (cell.grid_pos[0] >= start) continue;
+                if (cell.grid_pos[0] >= x) continue;
                 row.items[kept] = cell;
                 kept += 1;
             }
             row.shrinkRetainingCapacity(kept);
 
-            // A background and text that stand out a little from the
-            // terminal's own, whatever the theme or status tint.
-            const colors = &self.terminal_state.colors;
-            const bg = labelColor(colors.background, colors.foreground, 0.22);
-            const fg = labelColor(colors.background, colors.foreground, 0.9);
-
-            for (start..cols) |x| {
-                self.cells.bgCell(0, x).* = .{ bg.r, bg.g, bg.b, 255 };
+            for (x..self.cells.size.columns) |col| {
+                self.cells.bgCell(y, col).* = .{ bg.r, bg.g, bg.b, 255 };
             }
+        }
 
-            for (text[0..len], start + 1..) |char, x| {
+        fn labelText(
+            self: *Self,
+            y: usize,
+            x: usize,
+            text: []const u8,
+            color: terminal.color.RGB,
+        ) void {
+            for (text, x..) |char, col| {
                 if (char == ' ') continue;
-                self.addLabelCell(char, x, fg) catch |err| {
-                    log.warn("error building label cell x={} err={}", .{ x, err });
+                self.addLabelCell(char, col, y, color) catch |err| {
+                    log.warn("error building label cell x={} y={} err={}", .{ col, y, err });
                 };
             }
         }
 
         fn addLabelCell(
             self: *Self,
-            char: u8,
+            codepoint: u21,
             x: usize,
+            y: usize,
             color: terminal.color.RGB,
         ) !void {
             const render = try self.font_grid.renderCodepoint(
                 self.alloc,
-                char,
+                codepoint,
                 .regular,
                 .text,
                 .{
@@ -3726,7 +3773,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
             try self.cells.add(self.alloc, .text, .{
                 .atlas = .grayscale,
-                .grid_pos = .{ @intCast(x), 0 },
+                .grid_pos = .{ @intCast(x), @intCast(y) },
                 .color = .{ color.r, color.g, color.b, 255 },
                 .glyph_pos = .{ render.glyph.atlas_x, render.glyph.atlas_y },
                 .glyph_size = .{ render.glyph.width, render.glyph.height },

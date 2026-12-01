@@ -1179,6 +1179,205 @@ extension SplitTree.Node {
     }
 }
 
+// MARK: SplitTree Presets
+
+extension SplitTree {
+    /// A preset arrangement that every view in the tree can be rearranged into.
+    /// The names follow Kitty's layouts.
+    enum Preset: CaseIterable {
+        /// One main view on the left taking half the width, all the other views
+        /// stacked on top of each other on the right.
+        case tall
+
+        /// One main view on top taking half the height, all the other views side
+        /// by side below it.
+        case fat
+
+        /// All views in a balanced grid of rows.
+        case grid
+
+        /// All views side by side.
+        case horizontal
+
+        /// All views stacked on top of each other.
+        case vertical
+    }
+
+    /// The direction to move through the presets when cycling.
+    enum PresetCycle {
+        case next
+        case previous
+    }
+
+    /// Rearrange every view in this tree into the given preset. Unlike `equalized`,
+    /// this discards the existing split structure and builds a new one, so views move.
+    ///
+    /// Views keep their current visual order (left-to-right, top-to-bottom). For the
+    /// presets that have a main view (`tall` and `fat`), `main` is moved to the front
+    /// and becomes the main view if it is in the tree. Otherwise the first view is the
+    /// main view.
+    ///
+    /// This always resets the zoomed state.
+    func applyingPreset(_ preset: Preset, main: ViewType? = nil) -> Self {
+        guard let root else { return self }
+
+        // Our views in visual order, with the main view moved to the front
+        // for presets that have one.
+        var views = root.leaves()
+        switch preset {
+        case .tall, .fat:
+            if let main, let idx = views.firstIndex(where: { $0 === main }) {
+                views.insert(views.remove(at: idx), at: 0)
+            }
+
+        case .grid, .horizontal, .vertical:
+            break
+        }
+
+        let newRoot: Node
+        switch preset {
+        case .horizontal:
+            newRoot = .chain(views[...], direction: .horizontal)
+
+        case .vertical:
+            newRoot = .chain(views[...], direction: .vertical)
+
+        case .tall:
+            newRoot = .mainAndRest(views[...], outer: .horizontal, inner: .vertical)
+
+        case .fat:
+            newRoot = .mainAndRest(views[...], outer: .vertical, inner: .horizontal)
+
+        case .grid:
+            // The smallest number of columns that keeps the grid at least as
+            // wide as it is tall, then however many rows we need to fit every view.
+            var cols = 1
+            while cols * cols < views.count { cols += 1 }
+            let rows = (views.count + cols - 1) / cols
+            newRoot = .rows(views[...], count: rows)
+        }
+
+        return .init(root: newRoot, zoomed: nil)
+    }
+
+    /// Rearrange the tree into the next (or previous) preset after `from` that actually
+    /// changes the arrangement. Presets that would produce the arrangement the tree
+    /// already has are skipped, so that every call visibly changes something when that
+    /// is possible. For example, with two views most presets look identical.
+    ///
+    /// - Parameters:
+    ///   - from: The preset that was last applied, or nil if none was. With nil, `next`
+    ///     starts at the first preset and `previous` at the last.
+    ///   - direction: The direction to move through the presets.
+    ///   - main: See `applyingPreset`.
+    /// - Returns: The rearranged tree and the preset used to build it, or nil if no
+    ///   preset changes the arrangement. That is always the case for an empty tree or
+    ///   a tree with a single view.
+    func cyclingPreset(
+        from: Preset?,
+        direction: PresetCycle,
+        main: ViewType? = nil
+    ) -> (tree: Self, preset: Preset)? {
+        guard let root else { return nil }
+
+        let presets = Preset.allCases
+        let start: Int
+        if let from, let idx = presets.firstIndex(of: from) {
+            start = idx
+        } else {
+            start = direction == .next ? presets.count - 1 : 0
+        }
+
+        for step in 1...presets.count {
+            let idx: Int
+            switch direction {
+            case .next: idx = (start + step) % presets.count
+            case .previous: idx = (start + presets.count - step) % presets.count
+            }
+
+            let candidate = applyingPreset(presets[idx], main: main)
+            guard let candidateRoot = candidate.root else { continue }
+            if candidateRoot.hasSameShape(as: root) { continue }
+            return (candidate, presets[idx])
+        }
+
+        return nil
+    }
+}
+
+extension SplitTree.Node {
+    /// Returns the views as a run of equally sized views along the given direction.
+    fileprivate static func chain(
+        _ views: ArraySlice<ViewType>,
+        direction: SplitTree.Direction
+    ) -> Self {
+        precondition(!views.isEmpty, "chain requires at least one view")
+        let first = views[views.startIndex]
+        if views.count == 1 { return .leaf(view: first) }
+
+        // The first view gets its equal share and the remainder is divided
+        // up by the rest of the chain.
+        return .split(.init(
+            direction: direction,
+            ratio: 1.0 / Double(views.count),
+            left: .leaf(view: first),
+            right: chain(views.dropFirst(), direction: direction)
+        ))
+    }
+
+    /// Returns the views with the first view taking half of the space along `outer`
+    /// and the remaining views sharing the other half along `inner`.
+    fileprivate static func mainAndRest(
+        _ views: ArraySlice<ViewType>,
+        outer: SplitTree.Direction,
+        inner: SplitTree.Direction
+    ) -> Self {
+        precondition(!views.isEmpty, "mainAndRest requires at least one view")
+        let first = views[views.startIndex]
+        if views.count == 1 { return .leaf(view: first) }
+
+        return .split(.init(
+            direction: outer,
+            ratio: 0.5,
+            left: .leaf(view: first),
+            right: chain(views.dropFirst(), direction: inner)
+        ))
+    }
+
+    /// Returns the views as the given number of equally tall rows. Views are spread
+    /// across the rows as evenly as possible with earlier rows getting the extras.
+    fileprivate static func rows(_ views: ArraySlice<ViewType>, count: Int) -> Self {
+        precondition(count > 0 && views.count >= count, "rows requires a view for every row")
+        if count == 1 { return chain(views, direction: .horizontal) }
+
+        let take = (views.count + count - 1) / count
+        return .split(.init(
+            direction: .vertical,
+            ratio: 1.0 / Double(count),
+            left: chain(views.prefix(take), direction: .horizontal),
+            right: rows(views.dropFirst(take), count: count - 1)
+        ))
+    }
+
+    /// Returns true if both nodes have the same split structure with the same views
+    /// in the same places. Ratios are ignored, so a tree that has only been resized
+    /// has the same shape.
+    func hasSameShape(as other: Self) -> Bool {
+        switch (self, other) {
+        case let (.leaf(view), .leaf(otherView)):
+            return view === otherView
+
+        case let (.split(split), .split(otherSplit)):
+            return split.direction == otherSplit.direction &&
+                split.left.hasSameShape(as: otherSplit.left) &&
+                split.right.hasSameShape(as: otherSplit.right)
+
+        default:
+            return false
+        }
+    }
+}
+
 // MARK: SplitTree Sequences
 
 extension SplitTree.Node {

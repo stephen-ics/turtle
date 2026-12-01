@@ -726,6 +726,8 @@ pub const Application = extern struct {
 
             .initial_size => return Action.initialSize(target, value),
 
+            .layout_splits => return Action.layoutSplits(target, value),
+
             .inspector => return Action.controlInspector(target, value),
             .export_terminal_io => return try Action.exportTerminalIO(
                 self,
@@ -2316,6 +2318,37 @@ const Action = struct {
             .surface => |core| {
                 const surface = core.rt_surface.surface;
                 return surface.as(gtk.Widget).activateAction("split-tree.equalize", null) != 0;
+            },
+        }
+    }
+
+    pub fn layoutSplits(
+        target: apprt.Target,
+        to: apprt.action.LayoutSplits,
+    ) bool {
+        switch (target) {
+            .app => {
+                log.warn("layout splits to app is unexpected", .{});
+                return false;
+            },
+
+            .surface => |core| {
+                // Design note: we can't use widget actions here because
+                // we need to know whether the layout changed anything so
+                // that unperformed keybinds can fall through.
+                const surface = core.rt_surface.surface;
+                const tree = ext.getAncestor(
+                    SplitTree,
+                    surface.as(gtk.Widget),
+                ) orelse {
+                    log.warn("surface is not in a split tree, ignoring layout_splits", .{});
+                    return false;
+                };
+
+                return tree.layoutSplits(to) catch |err| {
+                    log.warn("unable to layout splits: {}", .{err});
+                    return false;
+                };
             },
         }
     }

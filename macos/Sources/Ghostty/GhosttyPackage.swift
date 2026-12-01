@@ -176,6 +176,33 @@ extension Ghostty {
     }
 
     /// Enum used for resizing splits. This is the direction the split divider will move.
+    /// The preset layout to rearrange splits into, or the direction to cycle
+    /// through the presets. This maps to `ghostty_action_layout_splits_e`.
+    enum SplitLayout {
+        case tall, fat, grid, horizontal, vertical, next, previous
+
+        static func from(layout: ghostty_action_layout_splits_e) -> Self? {
+            switch layout {
+            case GHOSTTY_LAYOUT_SPLITS_TALL:
+                return .tall
+            case GHOSTTY_LAYOUT_SPLITS_FAT:
+                return .fat
+            case GHOSTTY_LAYOUT_SPLITS_GRID:
+                return .grid
+            case GHOSTTY_LAYOUT_SPLITS_HORIZONTAL:
+                return .horizontal
+            case GHOSTTY_LAYOUT_SPLITS_VERTICAL:
+                return .vertical
+            case GHOSTTY_LAYOUT_SPLITS_NEXT:
+                return .next
+            case GHOSTTY_LAYOUT_SPLITS_PREVIOUS:
+                return .previous
+            default:
+                return nil
+            }
+        }
+    }
+
     enum SplitResizeDirection {
         case up, down, left, right
 
@@ -379,6 +406,10 @@ extension Ghostty.Notification {
 
     /// Notification sent to the split root to equalize split sizes
     static let didEqualizeSplits = Notification.Name("com.mitchellh.ghostty.didEqualizeSplits")
+
+    /// Notification sent to the split root to rearrange splits into a preset layout
+    static let didLayoutSplits = Notification.Name("com.mitchellh.ghostty.didLayoutSplits")
+    static let LayoutSplitsKey = didLayoutSplits.rawValue + ".layout"
 
     /// Notification that renderer health changed
     static let didUpdateRendererHealth = Notification.Name("com.mitchellh.ghostty.didUpdateRendererHealth")

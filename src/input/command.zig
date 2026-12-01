@@ -558,6 +558,44 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = i18n.N_("Equalize the size of all splits."),
         }},
 
+        .layout_splits => comptime &.{
+            .{
+                .action = .{ .layout_splits = .next },
+                .title = i18n.N_("Split Layout: Next"),
+                .description = i18n.N_("Rearrange all splits into the next layout."),
+            },
+            .{
+                .action = .{ .layout_splits = .previous },
+                .title = i18n.N_("Split Layout: Previous"),
+                .description = i18n.N_("Rearrange all splits into the previous layout."),
+            },
+            .{
+                .action = .{ .layout_splits = .tall },
+                .title = i18n.N_("Split Layout: Tall"),
+                .description = i18n.N_("Focused split on the left, all others stacked on the right."),
+            },
+            .{
+                .action = .{ .layout_splits = .fat },
+                .title = i18n.N_("Split Layout: Fat"),
+                .description = i18n.N_("Focused split on top, all others side by side below."),
+            },
+            .{
+                .action = .{ .layout_splits = .grid },
+                .title = i18n.N_("Split Layout: Grid"),
+                .description = i18n.N_("Arrange all splits in a balanced grid."),
+            },
+            .{
+                .action = .{ .layout_splits = .horizontal },
+                .title = i18n.N_("Split Layout: Horizontal"),
+                .description = i18n.N_("Place all splits side by side."),
+            },
+            .{
+                .action = .{ .layout_splits = .vertical },
+                .title = i18n.N_("Split Layout: Vertical"),
+                .description = i18n.N_("Stack all splits on top of each other."),
+            },
+        },
+
         .reset_window_size => comptime &.{.{
             .action = .reset_window_size,
             .title = i18n.N_("Reset Window Size"),

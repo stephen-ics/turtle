@@ -53,6 +53,10 @@ class BaseTerminalController: NSWindowController,
         }
     }
 
+    /// The preset split layout that was last applied to this window, if any. This
+    /// is where cycling through the layouts continues from.
+    private var splitLayoutPreset: SplitTree<Ghostty.SurfaceView>.Preset?
+
     /// This can be set to show/hide the command palette.
     @Published var commandPaletteIsShowing: Bool = false
 
@@ -195,6 +199,11 @@ class BaseTerminalController: NSWindowController,
             self,
             selector: #selector(ghosttyDidEqualizeSplits(_:)),
             name: Ghostty.Notification.didEqualizeSplits,
+            object: nil)
+        center.addObserver(
+            self,
+            selector: #selector(ghosttyDidLayoutSplits(_:)),
+            name: Ghostty.Notification.didLayoutSplits,
             object: nil)
         center.addObserver(
             self,
@@ -695,6 +704,44 @@ class BaseTerminalController: NSWindowController,
 
         // Equalize the splits
         surfaceTree = surfaceTree.equalized()
+    }
+
+    @objc private func ghosttyDidLayoutSplits(_ notification: Notification) {
+        guard let target = notification.object as? Ghostty.SurfaceView else { return }
+
+        // Check if target surface is in current controller's tree
+        guard surfaceTree.contains(target) else { return }
+
+        guard let layoutAny = notification.userInfo?[Ghostty.Notification.LayoutSplitsKey] else { return }
+        guard let layout = layoutAny as? Ghostty.SplitLayout else { return }
+
+        // The surface the action came from becomes the main surface for
+        // layouts that have one.
+        let newTree: SplitTree<Ghostty.SurfaceView>
+        let preset: SplitTree<Ghostty.SurfaceView>.Preset
+        switch layout {
+        case .next, .previous:
+            guard let result = surfaceTree.cyclingPreset(
+                from: splitLayoutPreset,
+                direction: layout == .next ? .next : .previous,
+                main: target
+            ) else { return }
+            newTree = result.tree
+            preset = result.preset
+
+        case .tall: (newTree, preset) = (surfaceTree.applyingPreset(.tall, main: target), .tall)
+        case .fat: (newTree, preset) = (surfaceTree.applyingPreset(.fat, main: target), .fat)
+        case .grid: (newTree, preset) = (surfaceTree.applyingPreset(.grid, main: target), .grid)
+        case .horizontal: (newTree, preset) = (surfaceTree.applyingPreset(.horizontal, main: target), .horizontal)
+        case .vertical: (newTree, preset) = (surfaceTree.applyingPreset(.vertical, main: target), .vertical)
+        }
+
+        splitLayoutPreset = preset
+        replaceSurfaceTree(
+            newTree,
+            moveFocusTo: target,
+            moveFocusFrom: focusedSurface,
+            undoAction: "Change Split Layout")
     }
 
     @objc private func ghosttyDidFocusSplit(_ notification: Notification) {

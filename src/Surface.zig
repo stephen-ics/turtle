@@ -5549,6 +5549,17 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             {},
         ),
 
+        .layout_splits => |layout| return try self.rt_app.performAction(
+            .{ .surface = self },
+            .layout_splits,
+            switch (layout) {
+                inline else => |tag| @field(
+                    apprt.action.LayoutSplits,
+                    @tagName(tag),
+                ),
+            },
+        ),
+
         .toggle_split_zoom => return try self.rt_app.performAction(
             .{ .surface = self },
             .toggle_split_zoom,

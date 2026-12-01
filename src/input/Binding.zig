@@ -678,6 +678,44 @@ pub const Action = union(enum) {
     /// Equalize the size of all splits in the current window.
     equalize_splits,
 
+    /// Rearrange all the splits in the current tab into a preset layout,
+    /// similar to layouts in Kitty. Unlike `equalize_splits`, this moves
+    /// splits around rather than only resizing them.
+    ///
+    /// Valid arguments:
+    ///
+    ///   - `tall`
+    ///
+    ///     The focused split takes the left half and all other splits are
+    ///     stacked on top of each other on the right.
+    ///
+    ///   - `fat`
+    ///
+    ///     The focused split takes the top half and all other splits are
+    ///     placed side by side below it.
+    ///
+    ///   - `grid`
+    ///
+    ///     All splits are arranged in a balanced grid.
+    ///
+    ///   - `horizontal`
+    ///
+    ///     All splits are placed side by side.
+    ///
+    ///   - `vertical`
+    ///
+    ///     All splits are stacked on top of each other.
+    ///
+    ///   - `next`, `previous`
+    ///
+    ///     Cycle forward or backward through the layouts above, skipping
+    ///     any that would look the same as the current arrangement.
+    ///
+    /// Splits keep their left-to-right, top-to-bottom order, except that
+    /// `tall` and `fat` move the focused split to the front. Has no effect
+    /// if there is only one split.
+    layout_splits: SplitLayout,
+
     /// Reset the window to the default size. The "default size" is the
     /// size that a new window would be created with. This has no effect
     /// if the window is fullscreen.
@@ -1127,6 +1165,16 @@ pub const Action = union(enum) {
         next,
     };
 
+    pub const SplitLayout = enum {
+        tall,
+        fat,
+        grid,
+        horizontal,
+        vertical,
+        next,
+        previous,
+    };
+
     pub const SplitResizeParameter = struct {
         SplitResizeDirection,
         u16,
@@ -1481,6 +1529,7 @@ pub const Action = union(enum) {
             .toggle_readonly,
             .resize_split,
             .equalize_splits,
+            .layout_splits,
             .inspector,
             => .surface,
         };

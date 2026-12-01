@@ -624,6 +624,9 @@ extension Ghostty {
             case GHOSTTY_ACTION_EQUALIZE_SPLITS:
                 equalizeSplits(app, target: target)
 
+            case GHOSTTY_ACTION_LAYOUT_SPLITS:
+                return layoutSplits(app, target: target, layout: action.action.layout_splits)
+
             case GHOSTTY_ACTION_TOGGLE_SPLIT_ZOOM:
                 return toggleSplitZoom(app, target: target)
 
@@ -1496,6 +1499,39 @@ extension Ghostty {
 
             default:
                 assertionFailure()
+            }
+        }
+
+        private static func layoutSplits(
+            _ app: ghostty_app_t,
+            target: ghostty_target_s,
+            layout: ghostty_action_layout_splits_e) -> Bool {
+            switch target.tag {
+            case GHOSTTY_TARGET_APP:
+                Ghostty.logger.warning("layout splits does nothing with an app target")
+                return false
+
+            case GHOSTTY_TARGET_SURFACE:
+                guard let surface = target.target.surface else { return false }
+                guard let surfaceView = self.surfaceView(from: surface) else { return false }
+                guard let controller = surfaceView.window?.windowController as? BaseTerminalController else { return false }
+
+                // If the window has no splits, the action is not performable
+                guard controller.surfaceTree.isSplit else { return false }
+
+                guard let splitLayout = SplitLayout.from(layout: layout) else { return false }
+                NotificationCenter.default.post(
+                    name: Notification.didLayoutSplits,
+                    object: surfaceView,
+                    userInfo: [
+                        Notification.LayoutSplitsKey: splitLayout,
+                    ]
+                )
+                return true
+
+            default:
+                assertionFailure()
+                return false
             }
         }
 

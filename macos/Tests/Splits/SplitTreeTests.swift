@@ -194,6 +194,110 @@ struct SplitTreeTests {
         }
     }
 
+    // MARK: - Presets
+
+    /// Creates a tree with the given number of views, each split to the right of the last.
+    private func makeRow(_ count: Int) throws -> (SplitTree<MockView>, [MockView]) {
+        let views = (0..<count).map { _ in MockView() }
+        var tree = SplitTree<MockView>(view: views[0])
+        for i in 1..<count {
+            tree = try tree.inserting(view: views[i], at: views[i - 1], direction: .right)
+        }
+        return (tree, views)
+    }
+
+    @Test func presetTallPutsMainOnTheLeft() throws {
+        let (tree, views) = try makeRow(4)
+        let result = tree.applyingPreset(.tall, main: views[2])
+
+        // The main view moves to the front and the rest keep their order.
+        #expect(result.root?.leaves().map(\.id) == [views[2], views[0], views[1], views[3]].map(\.id))
+
+        guard case .split(let outer) = result.root else {
+            Issue.record("unexpected node type")
+            return
+        }
+        #expect(outer.direction == .horizontal)
+        #expect(abs(outer.ratio - 0.5) < 0.001)
+        guard case .leaf(let main) = outer.left else {
+            Issue.record("main should be a leaf")
+            return
+        }
+        #expect(main === views[2])
+
+        // The rest are stacked in equal thirds.
+        guard case .split(let stack) = outer.right else {
+            Issue.record("rest should be a split")
+            return
+        }
+        #expect(stack.direction == .vertical)
+        #expect(abs(stack.ratio - 1.0/3.0) < 0.001)
+    }
+
+    @Test func presetGridBalancesRows() throws {
+        let (tree, views) = try makeRow(5)
+        let result = tree.applyingPreset(.grid, main: views[4])
+
+        // Grid has no main view so the order never changes.
+        #expect(result.root?.leaves().map(\.id) == views.map(\.id))
+
+        // Five views are two rows: three on top, two below.
+        guard case .split(let rows) = result.root else {
+            Issue.record("unexpected node type")
+            return
+        }
+        #expect(rows.direction == .vertical)
+        #expect(abs(rows.ratio - 0.5) < 0.001)
+        #expect(rows.left.leaves().count == 3)
+        #expect(rows.right.leaves().count == 2)
+    }
+
+    @Test func presetResetsZoomAndHandlesSmallTrees() throws {
+        let empty = SplitTree<MockView>()
+        #expect(empty.applyingPreset(.tall).isEmpty)
+        #expect(empty.cyclingPreset(from: nil, direction: .next) == nil)
+
+        let single = SplitTree<MockView>(view: MockView())
+        #expect(!single.applyingPreset(.grid).isSplit)
+        #expect(single.cyclingPreset(from: nil, direction: .next) == nil)
+
+        let (tree, views) = try makeRow(2)
+        let zoomed = SplitTree<MockView>(root: tree.root, zoomed: tree.root?.node(view: views[1]))
+        #expect(zoomed.isZoomed)
+        #expect(!zoomed.applyingPreset(.vertical).isZoomed)
+    }
+
+    @Test func presetCycleVisitsEveryPreset() throws {
+        // With three views every preset is distinct.
+        var (tree, _) = try makeRow(3)
+        var from: SplitTree<MockView>.Preset?
+        var seen: [SplitTree<MockView>.Preset] = []
+        for _ in 0..<6 {
+            let result = try #require(tree.cyclingPreset(from: from, direction: .next))
+            tree = result.tree
+            from = result.preset
+            seen.append(result.preset)
+        }
+        #expect(seen == [.tall, .fat, .grid, .horizontal, .vertical, .tall])
+
+        let back = try #require(tree.cyclingPreset(from: from, direction: .previous))
+        #expect(back.preset == .vertical)
+    }
+
+    @Test func presetCycleSkipsPresetsThatChangeNothing() throws {
+        // Two views side by side already look like tall, grid, and horizontal,
+        // so the only presets that change anything are fat and vertical.
+        let (tree, _) = try makeRow(2)
+        let first = try #require(tree.cyclingPreset(from: nil, direction: .next))
+        #expect(first.preset == .fat)
+
+        let second = try #require(first.tree.cyclingPreset(from: first.preset, direction: .next))
+        #expect(second.preset == .grid)
+
+        let third = try #require(second.tree.cyclingPreset(from: second.preset, direction: .next))
+        #expect(third.preset == .vertical)
+    }
+
     // MARK: - Resizing
 
     @Test(arguments: [

@@ -661,6 +661,17 @@ typedef struct {
   ghostty_action_resize_split_direction_e direction;
 } ghostty_action_resize_split_s;
 
+// apprt.action.LayoutSplits
+typedef enum {
+  GHOSTTY_LAYOUT_SPLITS_TALL,
+  GHOSTTY_LAYOUT_SPLITS_FAT,
+  GHOSTTY_LAYOUT_SPLITS_GRID,
+  GHOSTTY_LAYOUT_SPLITS_HORIZONTAL,
+  GHOSTTY_LAYOUT_SPLITS_VERTICAL,
+  GHOSTTY_LAYOUT_SPLITS_NEXT,
+  GHOSTTY_LAYOUT_SPLITS_PREVIOUS,
+} ghostty_action_layout_splits_e;
+
 // apprt.action.MoveTab
 typedef struct {
   ssize_t amount;
@@ -990,6 +1001,7 @@ typedef enum {
   GHOSTTY_ACTION_GOTO_WINDOW,
   GHOSTTY_ACTION_RESIZE_SPLIT,
   GHOSTTY_ACTION_EQUALIZE_SPLITS,
+  GHOSTTY_ACTION_LAYOUT_SPLITS,
   GHOSTTY_ACTION_TOGGLE_SPLIT_ZOOM,
   GHOSTTY_ACTION_PRESENT_TERMINAL,
   GHOSTTY_ACTION_SIZE_LIMIT,
@@ -1051,6 +1063,7 @@ typedef union {
   ghostty_action_goto_split_e goto_split;
   ghostty_action_goto_window_e goto_window;
   ghostty_action_resize_split_s resize_split;
+  ghostty_action_layout_splits_e layout_splits;
   ghostty_action_size_limit_s size_limit;
   ghostty_action_initial_size_s initial_size;
   ghostty_action_resize_window_s resize_window;

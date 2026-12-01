@@ -170,6 +170,10 @@ pub const SplitTree = extern struct {
         /// close dialog.
         pending_close: ?Surface.Tree.Node.Handle,
 
+        /// The preset layout that was last applied to this tree, if any.
+        /// This is where cycling through the layouts continues from.
+        layout_preset: ?Surface.Tree.Preset,
+
         pub var offset: c_int = 0;
     };
 
@@ -182,6 +186,7 @@ pub const SplitTree = extern struct {
         // Initialize some basic state
         const priv = self.private();
         priv.pending_close = null;
+        priv.layout_preset = null;
     }
 
     fn initActionMap(self: *Self) void {
@@ -404,6 +409,53 @@ pub const SplitTree = extern struct {
             object.notifyByPspec(properties.@"is-zoomed".impl.param_spec);
         }
 
+        return true;
+    }
+
+    /// Rearrange all the surfaces in the tree into a preset layout, or
+    /// cycle to the next or previous preset layout. The active surface
+    /// becomes the main surface for layouts that have one.
+    ///
+    /// Returns true if the tree was rearranged. This returns false if
+    /// there is nothing to rearrange, such as when the tree isn't split.
+    pub fn layoutSplits(
+        self: *Self,
+        to: apprt.action.LayoutSplits,
+    ) Allocator.Error!bool {
+        const priv = self.private();
+        const old_tree = self.getTree() orelse return false;
+        if (!old_tree.isSplit()) return false;
+
+        const alloc = Application.default().allocator();
+        const main = self.getActiveSurfaceHandle();
+
+        var new_tree: Surface.Tree, const preset: Surface.Tree.Preset = switch (to) {
+            .next, .previous => cycle: {
+                const result = try old_tree.cyclePreset(
+                    alloc,
+                    priv.layout_preset,
+                    switch (to) {
+                        .next => .next,
+                        .previous => .previous,
+                        else => unreachable,
+                    },
+                    main,
+                ) orelse return false;
+                break :cycle .{ result.tree, result.preset };
+            },
+
+            inline else => |tag| preset: {
+                const preset = @field(Surface.Tree.Preset, @tagName(tag));
+                break :preset .{
+                    try old_tree.applyPreset(alloc, preset, main),
+                    preset,
+                };
+            },
+        };
+        defer new_tree.deinit();
+
+        priv.layout_preset = preset;
+        self.setTree(&new_tree);
         return true;
     }
 

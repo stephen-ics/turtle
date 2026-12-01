@@ -827,6 +827,337 @@ pub fn SplitTree(comptime V: type) type {
             };
         }
 
+        /// A preset arrangement that every view in the tree can be
+        /// rearranged into with `applyPreset`. The names follow Kitty's layouts.
+        pub const Preset = enum {
+            /// One main view on the left taking half the width, all the
+            /// other views stacked on top of each other on the right.
+            tall,
+
+            /// One main view on top taking half the height, all the
+            /// other views side by side below it.
+            fat,
+
+            /// All views in a balanced grid of rows.
+            grid,
+
+            /// All views side by side.
+            horizontal,
+
+            /// All views stacked on top of each other.
+            vertical,
+        };
+
+        /// The direction `cyclePreset` moves through the presets.
+        pub const PresetCycle = enum { next, previous };
+
+        /// The result of `cyclePreset`: the rearranged tree and the preset
+        /// that was used to build it.
+        pub const PresetCycleResult = struct {
+            tree: Self,
+            preset: Preset,
+        };
+
+        /// Rearrange every view in this tree into the given preset. Unlike
+        /// `equalize`, this discards the existing split structure and builds
+        /// a new one, so views move.
+        ///
+        /// Views keep their current visual order (left-to-right,
+        /// top-to-bottom). For the presets that have a main view (`tall`
+        /// and `fat`), `main` is moved to the front and becomes the main
+        /// view if it is a valid leaf. Otherwise the first view is the
+        /// main view.
+        ///
+        /// This always resets the zoomed state.
+        pub fn applyPreset(
+            self: *const Self,
+            gpa: Allocator,
+            preset: Preset,
+            main: ?Node.Handle,
+        ) Allocator.Error!Self {
+            if (self.isEmpty()) return .empty;
+
+            var arena = ArenaAllocator.init(gpa);
+            errdefer arena.deinit();
+            const alloc = arena.allocator();
+
+            const nodes = try self.presetNodes(alloc, preset, main);
+            try refNodes(gpa, nodes);
+
+            return .{
+                .arena = arena,
+                .nodes = nodes,
+                .zoomed = null,
+            };
+        }
+
+        /// Rearrange the tree into the next (or previous) preset after
+        /// `from` that actually changes the arrangement. Presets that would
+        /// produce the arrangement the tree already has are skipped, so
+        /// that every call visibly changes something when that is possible.
+        /// For example, with two views most presets look identical.
+        ///
+        /// `from` is the preset that was last applied, or null if none was.
+        /// With null, `next` starts at the first preset and `previous` at
+        /// the last. See `applyPreset` for the meaning of `main`.
+        ///
+        /// Returns null if no preset changes the arrangement, which is
+        /// always the case for an empty tree or a tree with a single view.
+        pub fn cyclePreset(
+            self: *const Self,
+            gpa: Allocator,
+            from: ?Preset,
+            direction: PresetCycle,
+            main: ?Node.Handle,
+        ) Allocator.Error!?PresetCycleResult {
+            if (self.isEmpty()) return null;
+
+            // Candidates are built here so we can compare them to our
+            // current nodes without touching any view reference counts.
+            var scratch = ArenaAllocator.init(gpa);
+            defer scratch.deinit();
+            const scratch_alloc = scratch.allocator();
+
+            const presets = comptime std.enums.values(Preset);
+            const start: usize = if (from) |p|
+                std.mem.indexOfScalar(Preset, presets, p).?
+            else switch (direction) {
+                .next => presets.len - 1,
+                .previous => 0,
+            };
+
+            for (1..presets.len + 1) |step| {
+                const preset = presets[
+                    switch (direction) {
+                        .next => (start + step) % presets.len,
+                        .previous => (start + presets.len - step) % presets.len,
+                    }
+                ];
+
+                const candidate = try self.presetNodes(scratch_alloc, preset, main);
+                if (shapeEql(self.nodes, .root, candidate, .root)) continue;
+
+                return .{
+                    .tree = try self.applyPreset(gpa, preset, main),
+                    .preset = preset,
+                };
+            }
+
+            return null;
+        }
+
+        /// Build the nodes for the given preset. The views in the returned
+        /// nodes are the same pointers as in this tree and are NOT
+        /// referenced. The tree must not be empty.
+        fn presetNodes(
+            self: *const Self,
+            alloc: Allocator,
+            preset: Preset,
+            main: ?Node.Handle,
+        ) Allocator.Error![]Node {
+            assert(!self.isEmpty());
+
+            // Collect our views in visual order.
+            const views = try alloc.alloc(*View, self.countViews(.root));
+            defer alloc.free(views);
+            {
+                var i: usize = 0;
+                self.collectViews(.root, views, &i);
+                assert(i == views.len);
+            }
+
+            // Move our main view to the front for presets that have one.
+            switch (preset) {
+                .tall, .fat => if (main) |handle| front: {
+                    if (handle.idx() >= self.nodes.len) break :front;
+                    const view = switch (self.nodes[handle.idx()]) {
+                        .leaf => |v| v,
+                        .split => break :front,
+                    };
+                    const idx = std.mem.indexOfScalar(*View, views, view) orelse break :front;
+                    std.mem.rotate(*View, views[0 .. idx + 1], idx);
+                },
+
+                .grid, .horizontal, .vertical => {},
+            }
+
+            // A tree where every split has exactly two children always has
+            // one less split than it has views.
+            const nodes = try alloc.alloc(Node, (views.len * 2) - 1);
+            errdefer alloc.free(nodes);
+            if (nodes.len > std.math.maxInt(Node.Handle.Backing)) return error.OutOfMemory;
+
+            var builder: PresetBuilder = .{ .nodes = nodes };
+            switch (preset) {
+                .horizontal => builder.chain(.root, views, .horizontal),
+                .vertical => builder.chain(.root, views, .vertical),
+                .tall => builder.mainAndRest(views, .horizontal, .vertical),
+                .fat => builder.mainAndRest(views, .vertical, .horizontal),
+                .grid => {
+                    // The smallest number of columns that keeps the grid
+                    // at least as wide as it is tall, then however many
+                    // rows we need to fit every view.
+                    var cols: usize = 1;
+                    while (cols * cols < views.len) cols += 1;
+                    const rows = (views.len + cols - 1) / cols;
+                    builder.rows(.root, views, rows);
+                },
+            }
+            assert(builder.next == nodes.len);
+
+            return nodes;
+        }
+
+        /// Builds preset layouts into a preallocated node list. The root is
+        /// always node zero and all other nodes are handed out in order.
+        const PresetBuilder = struct {
+            nodes: []Node,
+            next: usize = 1,
+
+            fn reserve(self: *PresetBuilder) Node.Handle {
+                assert(self.next < self.nodes.len);
+                defer self.next += 1;
+                return @fromBackingInt(@intCast(self.next));
+            }
+
+            /// Write the views into `at` as a run of equally sized views
+            /// along the given layout.
+            fn chain(
+                self: *PresetBuilder,
+                at: Node.Handle,
+                views: []const *View,
+                split_layout: Split.Layout,
+            ) void {
+                assert(views.len > 0);
+                if (views.len == 1) {
+                    self.nodes[at.idx()] = .{ .leaf = views[0] };
+                    return;
+                }
+
+                // The first view gets its equal share and the remainder
+                // is divided up by the rest of the chain.
+                const len_f16: f16 = @floatFromInt(views.len);
+                const left = self.reserve();
+                const right = self.reserve();
+                self.nodes[at.idx()] = .{ .split = .{
+                    .layout = split_layout,
+                    .ratio = 1.0 / len_f16,
+                    .left = left,
+                    .right = right,
+                } };
+                self.nodes[left.idx()] = .{ .leaf = views[0] };
+                self.chain(right, views[1..], split_layout);
+            }
+
+            /// Write the views into the root with the first view taking
+            /// half of the space along `outer` and the remaining views
+            /// sharing the other half along `inner`.
+            fn mainAndRest(
+                self: *PresetBuilder,
+                views: []const *View,
+                outer: Split.Layout,
+                inner: Split.Layout,
+            ) void {
+                assert(views.len > 0);
+                if (views.len == 1) {
+                    self.nodes[0] = .{ .leaf = views[0] };
+                    return;
+                }
+
+                const left = self.reserve();
+                const right = self.reserve();
+                self.nodes[0] = .{ .split = .{
+                    .layout = outer,
+                    .ratio = 0.5,
+                    .left = left,
+                    .right = right,
+                } };
+                self.nodes[left.idx()] = .{ .leaf = views[0] };
+                self.chain(right, views[1..], inner);
+            }
+
+            /// Write the views into `at` as the given number of equally
+            /// tall rows. Views are spread across the rows as evenly as
+            /// possible with earlier rows getting the extras.
+            fn rows(
+                self: *PresetBuilder,
+                at: Node.Handle,
+                views: []const *View,
+                count: usize,
+            ) void {
+                assert(count > 0);
+                assert(views.len >= count);
+                if (count == 1) {
+                    self.chain(at, views, .horizontal);
+                    return;
+                }
+
+                const take = (views.len + count - 1) / count;
+                const count_f16: f16 = @floatFromInt(count);
+                const left = self.reserve();
+                const right = self.reserve();
+                self.nodes[at.idx()] = .{ .split = .{
+                    .layout = .vertical,
+                    .ratio = 1.0 / count_f16,
+                    .left = left,
+                    .right = right,
+                } };
+                self.chain(left, views[0..take], .horizontal);
+                self.rows(right, views[take..], count - 1);
+            }
+        };
+
+        /// Count the views reachable from the given node.
+        fn countViews(self: *const Self, from: Node.Handle) usize {
+            return switch (self.nodes[from.idx()]) {
+                .leaf => 1,
+                .split => |s| self.countViews(s.left) + self.countViews(s.right),
+            };
+        }
+
+        /// Collect the views reachable from the given node in visual
+        /// order: left before right and top before bottom.
+        fn collectViews(
+            self: *const Self,
+            from: Node.Handle,
+            views: []*View,
+            i: *usize,
+        ) void {
+            switch (self.nodes[from.idx()]) {
+                .leaf => |view| {
+                    views[i.*] = view;
+                    i.* += 1;
+                },
+                .split => |s| {
+                    self.collectViews(s.left, views, i);
+                    self.collectViews(s.right, views, i);
+                },
+            }
+        }
+
+        /// Returns true if both nodes have the same split structure with
+        /// the same views in the same places. Ratios are ignored, so a
+        /// tree that has only been resized has the same shape.
+        fn shapeEql(
+            a: []const Node,
+            a_handle: Node.Handle,
+            b: []const Node,
+            b_handle: Node.Handle,
+        ) bool {
+            return switch (a[a_handle.idx()]) {
+                .leaf => |a_view| switch (b[b_handle.idx()]) {
+                    .leaf => |b_view| a_view == b_view,
+                    .split => false,
+                },
+                .split => |a_split| switch (b[b_handle.idx()]) {
+                    .leaf => false,
+                    .split => |b_split| a_split.layout == b_split.layout and
+                        shapeEql(a, a_split.left, b, b_split.left) and
+                        shapeEql(a, a_split.right, b, b_split.right),
+                },
+            };
+        }
+
         /// Resize the nearest split matching the layout by the given ratio.
         /// Positive is right and down.
         ///
@@ -2531,4 +2862,328 @@ test "SplitTree: remove and zoom" {
             \\
         );
     }
+}
+
+/// Build a tree with one view per entry, each split to the right of all the
+/// previous views.
+fn testTreeRow(alloc: Allocator, views: []TestView) !TestTree {
+    var result: TestTree = try .init(alloc, &views[0]);
+    errdefer result.deinit();
+    for (views[1..]) |*view| {
+        var single: TestTree = try .init(alloc, view);
+        defer single.deinit();
+        const next = try result.split(alloc, .root, .right, 0.5, &single);
+        result.deinit();
+        result = next;
+    }
+    return result;
+}
+
+/// Find the handle of the view with the given label.
+fn testHandle(tree: *const TestTree, label: []const u8) !TestTree.Node.Handle {
+    var it = tree.iterator();
+    while (it.next()) |entry| {
+        if (std.mem.eql(u8, entry.view.label, label)) return entry.handle;
+    }
+    return error.NotFound;
+}
+
+test "SplitTree: applyPreset" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var views = [_]TestView{
+        .{ .label = "A" }, .{ .label = "B" },
+        .{ .label = "C" }, .{ .label = "D" },
+    };
+    var tree = try testTreeRow(alloc, &views);
+    defer tree.deinit();
+
+    {
+        var out = try tree.applyPreset(alloc, .tall, null);
+        defer out.deinit();
+        const str = try alloc.print("{f}", .{std.fmt.alt(out, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expectEqualStrings(str,
+            \\+---++---+
+            \\|   || B |
+            \\|   |+---+
+            \\|   |+---+
+            \\| A || C |
+            \\|   |+---+
+            \\|   |+---+
+            \\|   || D |
+            \\+---++---+
+            \\
+        );
+    }
+
+    {
+        var out = try tree.applyPreset(alloc, .fat, null);
+        defer out.deinit();
+        const str = try alloc.print("{f}", .{std.fmt.alt(out, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expectEqualStrings(str,
+            \\+-------------+
+            \\|      A      |
+            \\+-------------+
+            \\+---++---++---+
+            \\| B || C || D |
+            \\+---++---++---+
+            \\
+        );
+    }
+
+    {
+        var out = try tree.applyPreset(alloc, .grid, null);
+        defer out.deinit();
+        const str = try alloc.print("{f}", .{std.fmt.alt(out, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expectEqualStrings(str,
+            \\+---++---+
+            \\| A || B |
+            \\+---++---+
+            \\+---++---+
+            \\| C || D |
+            \\+---++---+
+            \\
+        );
+    }
+
+    {
+        var out = try tree.applyPreset(alloc, .horizontal, null);
+        defer out.deinit();
+        const str = try alloc.print("{f}", .{std.fmt.alt(out, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expectEqualStrings(str,
+            \\+---++---++---++---+
+            \\| A || B || C || D |
+            \\+---++---++---++---+
+            \\
+        );
+    }
+
+    {
+        var out = try tree.applyPreset(alloc, .vertical, null);
+        defer out.deinit();
+        const str = try alloc.print("{f}", .{std.fmt.alt(out, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expectEqualStrings(str,
+            \\+---+
+            \\| A |
+            \\+---+
+            \\+---+
+            \\| B |
+            \\+---+
+            \\+---+
+            \\| C |
+            \\+---+
+            \\+---+
+            \\| D |
+            \\+---+
+            \\
+        );
+    }
+}
+
+test "SplitTree: applyPreset grid with an uneven number of views" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var views = [_]TestView{
+        .{ .label = "A" }, .{ .label = "B" }, .{ .label = "C" },
+    };
+    var tree = try testTreeRow(alloc, &views);
+    defer tree.deinit();
+
+    var out = try tree.applyPreset(alloc, .grid, null);
+    defer out.deinit();
+    const str = try alloc.print("{f}", .{std.fmt.alt(out, .formatDiagram)});
+    defer alloc.free(str);
+    try testing.expectEqualStrings(str,
+        \\+---++---+
+        \\| A || B |
+        \\+---++---+
+        \\+--------+
+        \\|    C   |
+        \\+--------+
+        \\
+    );
+}
+
+test "SplitTree: applyPreset moves the main view to the front" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var views = [_]TestView{
+        .{ .label = "A" }, .{ .label = "B" },
+        .{ .label = "C" }, .{ .label = "D" },
+    };
+    var tree = try testTreeRow(alloc, &views);
+    defer tree.deinit();
+    const main = try testHandle(&tree, "C");
+
+    // Presets with a main view put it first and keep the rest in order.
+    {
+        var out = try tree.applyPreset(alloc, .fat, main);
+        defer out.deinit();
+        const str = try alloc.print("{f}", .{std.fmt.alt(out, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expectEqualStrings(str,
+            \\+-------------+
+            \\|      C      |
+            \\+-------------+
+            \\+---++---++---+
+            \\| A || B || D |
+            \\+---++---++---+
+            \\
+        );
+    }
+
+    // Presets without a main view never reorder.
+    {
+        var out = try tree.applyPreset(alloc, .horizontal, main);
+        defer out.deinit();
+        const str = try alloc.print("{f}", .{std.fmt.alt(out, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expectEqualStrings(str,
+            \\+---++---++---++---+
+            \\| A || B || C || D |
+            \\+---++---++---++---+
+            \\
+        );
+    }
+}
+
+test "SplitTree: applyPreset empty, single, and zoomed" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Empty stays empty
+    {
+        var tree: TestTree = .empty;
+        defer tree.deinit();
+        var out = try tree.applyPreset(alloc, .tall, null);
+        defer out.deinit();
+        try testing.expect(out.isEmpty());
+        try testing.expect(try tree.cyclePreset(alloc, null, .next, null) == null);
+    }
+
+    // A single view is unchanged and has nothing to cycle to
+    {
+        var views = [_]TestView{.{ .label = "A" }};
+        var tree = try testTreeRow(alloc, &views);
+        defer tree.deinit();
+        var out = try tree.applyPreset(alloc, .grid, null);
+        defer out.deinit();
+        try testing.expect(!out.isSplit());
+        try testing.expectEqualStrings("A", out.nodes[0].leaf.label);
+        try testing.expect(try tree.cyclePreset(alloc, null, .next, null) == null);
+    }
+
+    // Rearranging always unzooms
+    {
+        var views = [_]TestView{ .{ .label = "A" }, .{ .label = "B" } };
+        var tree = try testTreeRow(alloc, &views);
+        defer tree.deinit();
+        tree.zoom(try testHandle(&tree, "B"));
+        try testing.expect(tree.zoomed != null);
+        var out = try tree.applyPreset(alloc, .vertical, null);
+        defer out.deinit();
+        try testing.expect(out.zoomed == null);
+    }
+}
+
+test "SplitTree: cyclePreset" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var views = [_]TestView{
+        .{ .label = "A" }, .{ .label = "B" }, .{ .label = "C" },
+    };
+    var tree = try testTreeRow(alloc, &views);
+    defer tree.deinit();
+
+    // With three views every preset is distinct, so cycling forward
+    // visits all of them in order and wraps around.
+    const forward = [_]TestTree.Preset{
+        .tall, .fat, .grid, .horizontal, .vertical, .tall,
+    };
+    var current = try tree.clone(alloc);
+    defer current.deinit();
+    var from: ?TestTree.Preset = null;
+    for (forward) |expected| {
+        const result = (try current.cyclePreset(alloc, from, .next, null)).?;
+        current.deinit();
+        current = result.tree;
+        from = result.preset;
+        try testing.expectEqual(expected, result.preset);
+    }
+
+    // And backward from there.
+    const backward = [_]TestTree.Preset{
+        .vertical, .horizontal, .grid, .fat, .tall,
+    };
+    for (backward) |expected| {
+        const result = (try current.cyclePreset(alloc, from, .previous, null)).?;
+        current.deinit();
+        current = result.tree;
+        from = result.preset;
+        try testing.expectEqual(expected, result.preset);
+    }
+
+    // With no previous preset, previous starts from the end.
+    {
+        var result = (try tree.cyclePreset(alloc, null, .previous, null)).?;
+        defer result.tree.deinit();
+        try testing.expectEqual(TestTree.Preset.vertical, result.preset);
+    }
+}
+
+test "SplitTree: cyclePreset skips presets that change nothing" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Two views side by side already look like tall, grid, and horizontal,
+    // so the only presets that change anything are fat and vertical.
+    var views = [_]TestView{ .{ .label = "A" }, .{ .label = "B" } };
+    var tree = try testTreeRow(alloc, &views);
+    defer tree.deinit();
+
+    var first = (try tree.cyclePreset(alloc, null, .next, null)).?;
+    defer first.tree.deinit();
+    try testing.expectEqual(TestTree.Preset.fat, first.preset);
+    {
+        const str = try alloc.print("{f}", .{std.fmt.alt(first.tree, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expectEqualStrings(str,
+            \\+---+
+            \\| A |
+            \\+---+
+            \\+---+
+            \\| B |
+            \\+---+
+            \\
+        );
+    }
+
+    // From stacked, the next preset that changes anything is grid, which
+    // is back to side by side.
+    var second = (try first.tree.cyclePreset(alloc, first.preset, .next, null)).?;
+    defer second.tree.deinit();
+    try testing.expectEqual(TestTree.Preset.grid, second.preset);
+
+    // From there horizontal is identical, so we skip to vertical.
+    var third = (try second.tree.cyclePreset(alloc, second.preset, .next, null)).?;
+    defer third.tree.deinit();
+    try testing.expectEqual(TestTree.Preset.vertical, third.preset);
+
+    // A resized tree still has the same shape, so the same presets are
+    // skipped.
+    var resized = try tree.clone(alloc);
+    defer resized.deinit();
+    resized.resizeInPlace(.root, 0.8);
+    var fourth = (try resized.cyclePreset(alloc, null, .next, null)).?;
+    defer fourth.tree.deinit();
+    try testing.expectEqual(TestTree.Preset.fat, fourth.preset);
 }

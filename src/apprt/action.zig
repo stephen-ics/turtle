@@ -149,6 +149,9 @@ pub const Action = union(Key) {
     /// Equalize all the splits in the target window.
     equalize_splits,
 
+    /// Rearrange all the splits in the target tab into a preset layout.
+    layout_splits: LayoutSplits,
+
     /// Toggle whether a split is zoomed or not. A zoomed split is resized
     /// to take up the entire window.
     toggle_split_zoom,
@@ -389,6 +392,7 @@ pub const Action = union(Key) {
         goto_window,
         resize_split,
         equalize_splits,
+        layout_splits,
         toggle_split_zoom,
         present_terminal,
         size_limit,
@@ -569,6 +573,26 @@ pub const ResizeSplit = extern struct {
             try lib.checkGhosttyHEnum(Direction, "GHOSTTY_RESIZE_SPLIT_");
         }
     };
+};
+
+/// The preset layout to rearrange splits into, or the direction to cycle
+/// through the presets.
+///
+/// This is made extern (c_int) to make interop easier with our embedded
+/// runtime. The small size cost doesn't make a difference in our union.
+pub const LayoutSplits = enum(c_int) {
+    tall,
+    fat,
+    grid,
+    horizontal,
+    vertical,
+
+    next,
+    previous,
+
+    test "ghostty.h LayoutSplits" {
+        try lib.checkGhosttyHEnum(LayoutSplits, "GHOSTTY_LAYOUT_SPLITS_");
+    }
 };
 
 pub const MoveTab = extern struct {

@@ -56,6 +56,10 @@ extension Ghostty {
     struct InlineWidgetView: View {
         let item: InlineWidget
         let background: Color
+
+        /// The terminal the widget is drawn in, which gets the scroll
+        /// wheel so that the text scrolls with the pointer over a widget.
+        let terminal: NSView
         let onPrompt: (String) -> Void
 
         var body: some View {
@@ -65,6 +69,7 @@ extension Ghostty {
                     reloads: 0,
                     background: NSColor(background),
                     title: .constant(""),
+                    scrollTarget: terminal,
                     onPrompt: onPrompt)
                     .frame(width: frame.rect.width, height: frame.totalHeight)
                     .offset(y: -frame.offset)
@@ -204,6 +209,11 @@ extension Ghostty {
         let reloads: Int
         let background: NSColor
         @Binding var title: String
+
+        /// If set, the scroll wheel goes to this view instead of scrolling
+        /// the page. An inline widget is exactly as tall as its place in
+        /// the text, so scrolling over it should move the text.
+        var scrollTarget: NSView?
         let onPrompt: (String) -> Void
 
         /// The name pages reach Turtle by: `webkit.messageHandlers.turtle`.
@@ -221,7 +231,8 @@ extension Ghostty {
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true))
 
-            let view = WKWebView(frame: .zero, configuration: configuration)
+            let view = ScrollForwardingWebView(frame: .zero, configuration: configuration)
+            view.scrollTarget = scrollTarget
             view.navigationDelegate = context.coordinator
             // Let the terminal's background show through pages that set none.
             view.setValue(false, forKey: "drawsBackground")
@@ -230,6 +241,7 @@ extension Ghostty {
         }
 
         func updateNSView(_ view: WKWebView, context: Context) {
+            (view as? ScrollForwardingWebView)?.scrollTarget = scrollTarget
             context.coordinator.onPrompt = onPrompt
             context.coordinator.onTitle = { title = $0 }
             context.coordinator.show(widget, reloads: reloads)
@@ -295,6 +307,19 @@ extension Ghostty {
             }
             let line = String(scalars).trimmingCharacters(in: .whitespaces)
             return String(line.prefix(2000))
+        }
+
+        /// A web view that can hand the scroll wheel to another view.
+        final class ScrollForwardingWebView: WKWebView {
+            weak var scrollTarget: NSView?
+
+            override func scrollWheel(with event: NSEvent) {
+                if let scrollTarget {
+                    scrollTarget.scrollWheel(with: event)
+                } else {
+                    super.scrollWheel(with: event)
+                }
+            }
         }
 
         final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {

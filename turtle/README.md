@@ -160,7 +160,8 @@ for k in 1 2 3 4 5 6; do echo "[widget report $k/6]"; done
 ```
 
 The page reloads when the file changes, so a program updates its widget by
-writing the file again.
+writing the file again. A widget is at most 100 columns wide and does not
+scroll: the scroll wheel over it moves the terminal's text.
 
 The page is drawn over the terminal's background, with readable default
 text. Turtle gives it the terminal's colors as the CSS variables

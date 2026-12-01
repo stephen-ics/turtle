@@ -395,6 +395,9 @@ pub const Media = struct {
         pub const max_id = 24;
         pub const max_lines = 80;
 
+        /// The widest a widget is drawn, in columns.
+        pub const max_columns = 100;
+
         /// One line of a placeholder.
         pub const Marker = struct {
             id: []const u8,

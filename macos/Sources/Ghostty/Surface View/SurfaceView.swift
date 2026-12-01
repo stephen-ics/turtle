@@ -126,6 +126,7 @@ extension Ghostty {
                     InlineWidgetView(
                         item: item,
                         background: ghostty.config.backgroundColor,
+                        terminal: surfaceView,
                         onPrompt: { text in typePrompt(text) }
                     )
                 }

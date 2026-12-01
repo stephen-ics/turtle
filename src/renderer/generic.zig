@@ -3761,9 +3761,14 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     if (!resized and s.eql(run)) continue;
                 }
 
-                // Two columns stay free on the right, as on the left.
+                // Two columns stay free on the right, as on the left. On
+                // a wide terminal the widget stops at a width that still
+                // reads as one column of content.
                 const cols = size.grid().columns;
-                const width_cols: u32 = @max(8, @as(u32, cols) -| (@as(u32, run.column) + 2));
+                const width_cols: u32 = @min(
+                    renderer.State.Media.Widget.max_columns,
+                    @max(8, @as(u32, cols) -| (@as(u32, run.column) + 2)),
+                );
                 var buf: [128]u8 = undefined;
                 const body = std.fmt.bufPrint(&buf, "{s} {} {} {} {} {} {}", .{
                     run.id.get(),

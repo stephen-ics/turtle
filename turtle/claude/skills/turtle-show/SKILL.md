@@ -66,11 +66,14 @@ name is a new widget and needs its own placeholder.
 
 ### Writing the page
 
-- The widget is as wide as the conversation, which changes with the user's
-  window and splits, and exactly as tall as the rows you asked for. Lay out
-  for that: no fixed widths, `max-width: 100%` on images, SVG and canvas,
-  and content that fits the height. Taller content scrolls inside the
-  widget, which is awkward, so ask for more rows instead.
+- The widget is as wide as the conversation, up to about 800 pixels, and
+  exactly as tall as the rows you asked for. The width changes with the
+  user's window and splits. Lay out for that: no fixed widths, and
+  `max-width: 100%` on images, SVG and canvas.
+- Everything must fit the height, because the widget does not scroll: the
+  scroll wheel moves the conversation. Give a chart an explicit height in
+  pixels instead of letting it grow with the width, and ask for more rows
+  if the content needs them.
 - Do not set a page background. The page is drawn over the terminal's own
   background, and text is already readable by default. Turtle defines
   `--turtle-background` and `--turtle-foreground` and sets `color-scheme` to

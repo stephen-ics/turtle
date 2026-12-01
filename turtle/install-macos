@@ -1,0 +1,70 @@
+#!/bin/sh
+# Install the Turtle that `zig build` made into /Applications.
+#
+#   turtle/install-macos [--restart]
+#
+# Besides copying the app, this signs it so that macOS keeps the folder and
+# privacy permissions you gave Turtle. A local build is signed ad hoc, which
+# identifies it by a hash of its code. Every build has a new hash, so to
+# macOS every build is a new app, and it asks for Documents, Downloads and
+# the rest all over again. Signing with the designated requirement below
+# identifies Turtle by its bundle identifier instead, which stays the same.
+#
+# The price is that any other ad hoc signed program on this Mac that calls
+# itself com.turtleterm.turtle gets the same permissions. Sign with a real
+# certificate instead if that matters to you.
+#
+# Without --restart this refuses to replace a running Turtle. With it,
+# Turtle is quit first and started again afterwards, which closes every
+# terminal in it.
+
+set -eu
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+built="$repo/macos/build/ReleaseLocal/Ghostty.app"
+installed="/Applications/Turtle.app"
+identifier="com.turtleterm.turtle"
+
+[ -d "$built" ] || {
+  echo "install-macos: no build at $built; run: zig build -Doptimize=ReleaseFast" >&2
+  exit 1
+}
+
+restart=false
+[ "${1:-}" = "--restart" ] && restart=true
+
+running() {
+  pgrep -f "$installed/Contents/MacOS/ghostty" >/dev/null
+}
+
+if running; then
+  if ! $restart; then
+    echo "install-macos: Turtle is running; quit it or pass --restart" >&2
+    exit 1
+  fi
+  pkill -f "$installed/Contents/MacOS/ghostty" || true
+  tries=0
+  while running && [ $tries -lt 20 ]; do
+    sleep 0.5
+    tries=$((tries + 1))
+  done
+fi
+
+# Copy to a new name and swap, so a failed copy leaves the old app alone.
+rm -rf "$installed.new"
+cp -R "$built" "$installed.new"
+codesign --force --sign - \
+  --preserve-metadata=entitlements,flags \
+  -r="designated => identifier \"$identifier\"" \
+  "$installed.new"
+codesign --verify --deep --strict "$installed.new"
+rm -rf "$installed"
+mv "$installed.new" "$installed"
+echo "installed $installed"
+
+if $restart; then
+  # Start it with a clean environment: `open` hands the app this shell's
+  # variables, and every terminal in it would inherit them.
+  env -i HOME="$HOME" USER="${USER:-$(id -un)}" LOGNAME="${LOGNAME:-$(id -un)}" \
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin open "$installed"
+fi

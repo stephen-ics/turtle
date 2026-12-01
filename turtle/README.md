@@ -354,9 +354,19 @@ zig build -Doptimize=ReleaseFast
 ```
 
 The app is built at `macos/build/ReleaseLocal/Ghostty.app`. The bundle keeps
-Ghostty's file name because the Xcode project and tests refer to it. Copy it
-to `/Applications/Turtle.app` to install it. It shows up as Turtle in the
-menu bar, Dock, and Spotlight.
+Ghostty's file name because the Xcode project and tests refer to it. It
+shows up as Turtle in the menu bar, Dock, and Spotlight.
+
+```sh
+turtle/install-macos            # install into /Applications
+turtle/install-macos --restart  # quit a running Turtle first, start it after
+```
+
+Install it with the script, not by copying. A local build is signed in a
+way that makes every build look like a new app to macOS, which then asks
+again for access to Documents, Downloads and everything else you already
+allowed. The script signs the installed copy so that the permissions carry
+over from one build to the next. Its header says what that trades away.
 
 ## What is not renamed
 

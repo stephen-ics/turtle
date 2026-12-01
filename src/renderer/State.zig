@@ -33,6 +33,11 @@ preedit: ?Preedit = null,
 /// need about the mouse.
 mouse: Mouse = .{},
 
+/// Turtle: a short label drawn over the top right corner of the terminal.
+/// A program sets it with a notification titled `turtle-label`, see
+/// `StreamHandler.setLabel`. Empty means there is no label.
+label: Label = .{},
+
 /// The number of threads currently waiting to acquire `mutex` via
 /// `lockDemand`. This is not protected by the mutex; it is read by
 /// hot lock/unlock loops (the IO parse thread) in `yieldToDemand` to
@@ -114,6 +119,52 @@ pub const Mouse = struct {
     /// This could really just be mods in general and we probably will
     /// move it out of mouse state at some point.
     mods: inputpkg.Mods = .{},
+};
+
+/// Turtle: the text of the label in the top right corner. See `label`.
+pub const Label = struct {
+    /// Longer labels are cut off.
+    pub const max_len = 64;
+
+    buf: [max_len]u8 = undefined,
+    len: u8 = 0,
+
+    /// Bytes that aren't printable ASCII become `?`, so that every byte
+    /// of a label is exactly one cell wide.
+    pub fn init(text_: []const u8) Label {
+        const trimmed = std.mem.trim(u8, text_, " ");
+        const len = @min(trimmed.len, max_len);
+
+        var result: Label = .{};
+        for (trimmed[0..len], result.buf[0..len]) |src, *dst| {
+            dst.* = if (std.ascii.isPrint(src)) src else '?';
+        }
+        result.len = @intCast(len);
+        return result;
+    }
+
+    pub fn text(self: *const Label) []const u8 {
+        return self.buf[0..self.len];
+    }
+
+    pub fn eql(self: *const Label, other: *const Label) bool {
+        return std.mem.eql(u8, self.text(), other.text());
+    }
+
+    test "init keeps printable ASCII and cuts off long text" {
+        const testing = std.testing;
+
+        try testing.expectEqualStrings("a@b.c", Label.init("  a@b.c ").text());
+        try testing.expectEqualStrings("", Label.init("").text());
+        try testing.expectEqualStrings("a?b??", Label.init("a\x1bb\xc3\xa9").text());
+
+        var long: [max_len + 10]u8 = undefined;
+        @memset(&long, 'x');
+        try testing.expectEqual(max_len, Label.init(&long).text().len);
+
+        try testing.expect(Label.init("a").eql(&Label.init(" a")));
+        try testing.expect(!Label.init("a").eql(&Label.init("b")));
+    }
 };
 
 /// The pre-edit state. See Surface.preeditCallback for more information.

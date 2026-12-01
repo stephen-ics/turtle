@@ -179,6 +179,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// cells for the draw call.
         cells_rebuilt: bool = false,
 
+        /// Turtle: the label drawn over the top right corner. This is our
+        /// copy of `renderer.State.label`, taken in updateFrame.
+        label: renderer.State.Label = .{},
+
         /// Set to true after the Kitty image placements are rebuilt. Like
         /// `cells_rebuilt`, this means the next frame must be drawn. This
         /// matters when the images change but no cell does, for example
@@ -1403,6 +1407,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 preedit: ?renderer.State.Preedit,
                 scrollbar: terminal.Scrollbar,
                 overlay_features: []const Overlay.Feature,
+                label: renderer.State.Label,
             };
 
             // Update all our data as tightly as possible within the mutex.
@@ -1558,6 +1563,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .preedit = preedit,
                     .scrollbar = scrollbar,
                     .overlay_features = overlay_features,
+                    .label = state.label,
                 };
             };
 
@@ -1565,6 +1571,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // within it. This must be done before anything reads the
             // render state (e.g. rebuildCells).
             self.terminal_state.endUpdate();
+
+            // Turtle: the label is drawn into the first row, so a new
+            // label means rebuilding our cells.
+            if (!critical.label.eql(&self.label)) {
+                self.label = critical.label;
+                self.terminal_state.dirty = .full;
+            }
 
             // Outside the critical area we can update our links to contain
             // our regex results.
@@ -2718,6 +2731,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 };
             } else null;
 
+            // Turtle: the label is part of the first row's cells, so it is
+            // added again whenever that row is rebuilt, and only then. This
+            // has to be read here because the loop below clears the flag.
+            const label_rebuild = row_len > 0 and (rebuild or row_dirty[0]);
+
             for (
                 0..,
                 row_raws[0..row_len],
@@ -2756,6 +2774,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     self.cells.clear(y);
                 };
             }
+
+            if (label_rebuild) self.addLabel();
 
             // Setup our cursor rendering information.
             cursor: {
@@ -3623,6 +3643,104 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     @intCast(render.glyph.offset_y),
                 },
             }, cursor_style);
+        }
+
+        /// Turtle: draw the label over the end of the first row, in place
+        /// of whatever the terminal has there. The first row must have
+        /// just been rebuilt, otherwise the label is added a second time.
+        fn addLabel(self: *Self) void {
+            const text = self.label.text();
+            if (text.len == 0) return;
+
+            // The label is the text with a blank cell on either side. It
+            // gets at most half the columns so that a narrow terminal
+            // keeps most of its first row, and loses its end if that is
+            // not enough.
+            const cols: usize = self.cells.size.columns;
+            const max_width = cols / 2;
+            if (max_width < 3) return;
+            const len = @min(text.len, max_width - 2);
+            const width = len + 2;
+            const start = cols - width;
+
+            // Remove what the row put in the cells we're about to cover.
+            const row = &self.cells.fg_rows[1];
+            var kept: usize = 0;
+            for (row.items) |cell| {
+                if (cell.grid_pos[0] >= start) continue;
+                row.items[kept] = cell;
+                kept += 1;
+            }
+            row.shrinkRetainingCapacity(kept);
+
+            // A background and text that stand out a little from the
+            // terminal's own, whatever the theme or status tint.
+            const colors = &self.terminal_state.colors;
+            const bg = labelColor(colors.background, colors.foreground, 0.22);
+            const fg = labelColor(colors.background, colors.foreground, 0.9);
+
+            for (start..cols) |x| {
+                self.cells.bgCell(0, x).* = .{ bg.r, bg.g, bg.b, 255 };
+            }
+
+            for (text[0..len], start + 1..) |char, x| {
+                if (char == ' ') continue;
+                self.addLabelCell(char, x, fg) catch |err| {
+                    log.warn("error building label cell x={} err={}", .{ x, err });
+                };
+            }
+        }
+
+        fn addLabelCell(
+            self: *Self,
+            char: u8,
+            x: usize,
+            color: terminal.color.RGB,
+        ) !void {
+            const render = try self.font_grid.renderCodepoint(
+                self.alloc,
+                char,
+                .regular,
+                .text,
+                .{
+                    .grid_metrics = self.grid_metrics,
+                    .thicken = self.config.font_thicken,
+                    .thicken_strength = self.config.font_thicken_strength,
+                },
+            ) orelse return;
+
+            try self.cells.add(self.alloc, .text, .{
+                .atlas = .grayscale,
+                .grid_pos = .{ @intCast(x), 0 },
+                .color = .{ color.r, color.g, color.b, 255 },
+                .glyph_pos = .{ render.glyph.atlas_x, render.glyph.atlas_y },
+                .glyph_size = .{ render.glyph.width, render.glyph.height },
+                .bearings = .{
+                    @intCast(render.glyph.offset_x),
+                    @intCast(render.glyph.offset_y),
+                },
+            });
+        }
+
+        /// Mix `amount` of `b` into `a`.
+        fn labelColor(
+            a: terminal.color.RGB,
+            b: terminal.color.RGB,
+            amount: f32,
+        ) terminal.color.RGB {
+            const mix = struct {
+                fn mix(x: u8, y: u8, t: f32) u8 {
+                    const xf: f32 = @floatFromInt(x);
+                    const yf: f32 = @floatFromInt(y);
+                    return @intFromFloat(@round(xf + ((yf - xf) * t)));
+                }
+            }.mix;
+
+            return .{
+                .r = mix(a.r, b.r, amount),
+                .g = mix(a.g, b.g, amount),
+                .b = mix(a.b, b.b, amount),
+            };
         }
 
         fn addPreeditCell(

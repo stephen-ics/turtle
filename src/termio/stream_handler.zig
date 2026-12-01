@@ -1864,6 +1864,13 @@ pub const StreamHandler = struct {
             return;
         }
 
+        // Turtle: likewise, a notification titled `turtle-label` carries
+        // the label for the top right corner. An empty body removes it.
+        if (std.mem.eql(u8, title, label_notification_title)) {
+            self.setLabel(body);
+            return;
+        }
+
         self.surfaceMessageWriter(.{
             .desktop_notification = .init(title, body),
         });
@@ -1873,6 +1880,25 @@ pub const StreamHandler = struct {
     /// as a program status report rather than shown to the user. The body
     /// is the state, such as `blocked`.
     pub const program_status_notification_title = "turtle-status";
+
+    /// The title of a desktop notification that sets the label in the top
+    /// right corner of the terminal rather than being shown to the user.
+    /// The body is the label.
+    pub const label_notification_title = "turtle-label";
+
+    /// Set the label the renderer draws over the top right corner of the
+    /// terminal. Empty text removes it.
+    fn setLabel(self: *StreamHandler, text: []const u8) void {
+        const label: renderer.State.Label = .init(text);
+        if (label.eql(&self.renderer_state.label)) return;
+
+        // We hold the renderer state mutex while handling the stream, so
+        // the renderer sees the new label on its next frame.
+        self.renderer_state.label = label;
+        self.queueRender() catch |err| {
+            log.warn("error queueing render for label err={}", .{err});
+        };
+    }
 
     /// Send a report to the pty.
     pub fn sendSizeReport(self: *StreamHandler, style: terminal.SizeReportStyle) void {

@@ -121,6 +121,15 @@ extension Ghostty {
                     }
                 }
 
+                // Turtle: widgets drawn over their placeholders in the text.
+                ForEach(surfaceView.inlineWidgets) { item in
+                    InlineWidgetView(
+                        item: item,
+                        background: ghostty.config.backgroundColor,
+                        onPrompt: { text in typePrompt(text) }
+                    )
+                }
+
                 // Turtle: thumbnails of what the program in the terminal showed us.
                 // They start below the label and the first row of its menu.
                 let trayMedia = surfaceView.media.filter(\.inTray)

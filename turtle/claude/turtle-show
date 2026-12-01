@@ -4,14 +4,24 @@
 # An image, a video, or anything else Quick Look can open becomes a small
 # thumbnail in the terminal, at the right end of the line that asked for
 # it. It scrolls with the text, and clicking it opens the file full size.
-# An HTML file opens as a widget: a live page in a panel beside the
-# terminal, which reloads whenever the file changes.
+# An HTML file is shown as a widget: a live page drawn in the terminal over
+# a placeholder, a block of lines printed to make room for it. It scrolls
+# with the text and reloads whenever the file changes.
 #
 #   turtle-show <file>...
 #       Show the files.
 #
+#   turtle-show [--rows <n>] <page.html>
+#       Show a page as a widget <n> rows tall (14 if not given). At a shell
+#       prompt this prints the placeholder. When a program such as Claude
+#       Code runs it, the program has to print the placeholder itself,
+#       where it wants the widget, and this says how.
+#
+#   turtle-show --panel <page.html>
+#       Show a page in a panel beside the terminal instead.
+#
 #   turtle-show --clear
-#       Close the widget.
+#       Close the panel.
 #
 #   turtle-show --hook
 #       For a Claude Code PostToolUse hook (see hooks.json): show every image
@@ -20,7 +30,7 @@
 #
 #   turtle-show --hook-end
 #       For a Claude Code SessionStart or SessionEnd hook: close the
-#       widget, and delete saved screenshots that are a few days old.
+#       panel, and delete saved screenshots that are a few days old.
 #
 # From a shell or script with a terminal, this sends the request to it.
 # Without one, as when Claude Code runs it, the request goes to the terminal
@@ -123,14 +133,34 @@ def thumbnail(path, session):
     return target if os.path.isfile(target) else None
 
 
-def request(path, session="shared", anchors=()):
+def is_page(path):
+    return path.lower().endswith((".html", ".htm"))
+
+
+def widget_id(path):
+    """The name a page's placeholder uses for it: its file name without the
+    extension, kept to letters, digits, "-" and "_". Turtle works out the
+    same name from the file."""
+    stem = os.path.splitext(os.path.basename(os.path.realpath(path)))[0]
+    return re.sub(r"[^A-Za-z0-9_-]", "-", stem)[:24]
+
+
+def placeholder(path, rows):
+    """The lines that make room for a widget. Turtle draws the page over
+    them, and the numbers let it place the page when only some of the
+    lines are on screen."""
+    name = widget_id(path)
+    return ["[widget %s %d/%d]" % (name, index, rows) for index in range(1, rows + 1)]
+
+
+def request(path, session="shared", anchors=(), panel=False):
     """What to send Turtle to show a file. With a thumbnail it is drawn in
     the terminal, on the nearest row above the cursor that has one of the
-    anchor texts. Without one, and for a widget, Turtle shows the file
-    itself next to the terminal."""
+    anchor texts. Without one Turtle shows the file next to the terminal.
+    A page is a widget, which goes over its placeholder or in the panel."""
     full = sendable(path, session)
-    if path.lower().endswith((".html", ".htm")):
-        return full
+    if is_page(path):
+        return "full=%s|panel=1" % full if panel else full
     thumb = thumbnail(path, session)
     if thumb is None or not SAFE_PATH.match(thumb):
         return full
@@ -290,8 +320,15 @@ def in_turtle():
 
 
 def usage():
-    print("usage: turtle-show <file>... | --clear | --hook | --hook-end", file=sys.stderr)
+    print(
+        "usage: turtle-show [--rows <n>] [--panel] <file>... | --clear | --hook | --hook-end",
+        file=sys.stderr,
+    )
     sys.exit(2)
+
+
+DEFAULT_ROWS = 14
+MAX_ROWS = 80
 
 
 def main(args):
@@ -310,16 +347,51 @@ def main(args):
         # At a shell prompt the thumbnail goes by the command itself. When
         # Claude Code runs this there is no terminal on standard output,
         # and the thumbnail goes by the line of the shell tool call.
-        anchors = () if sys.stdout.isatty() else ("turtle-show", "bash(", "ran", "running")
+        rows = DEFAULT_ROWS
+        panel = False
+        files = []
+        while args:
+            arg = args.pop(0)
+            if arg == "--panel":
+                panel = True
+            elif arg == "--rows":
+                try:
+                    rows = max(3, min(MAX_ROWS, int(args.pop(0))))
+                except (IndexError, ValueError):
+                    usage()
+            else:
+                files.append(arg)
+        if not files:
+            usage()
+
+        interactive = sys.stdout.isatty()
+        anchors = () if interactive else ("turtle-show", "bash(", "ran", "running")
         bodies = []
-        for arg in args:
-            if not os.path.isfile(arg):
-                print("turtle-show: no such file: %s" % arg, file=sys.stderr)
+        for file in files:
+            if not os.path.isfile(file):
+                print("turtle-show: no such file: %s" % file, file=sys.stderr)
                 sys.exit(1)
-            bodies.append(request(arg, anchors=anchors))
+            bodies.append(request(file, anchors=anchors, panel=panel))
         if not send_direct(bodies):
             print("turtle-show: no terminal to send to", file=sys.stderr)
             sys.exit(1)
+
+        # A widget needs its placeholder on screen. At a prompt this is
+        # the place for it. A program that draws its own screen has to
+        # print it where it wants the widget.
+        for file in files:
+            if panel or not is_page(file):
+                continue
+            lines = placeholder(file, rows)
+            if interactive:
+                print("\n".join(lines))
+            else:
+                print(
+                    "The widget is ready. It appears where you put its placeholder: "
+                    "a fenced code block in your reply holding exactly these %d lines "
+                    "and nothing else, from %s to %s, counting up by one."
+                    % (rows, lines[0], lines[-1])
+                )
 
 
 main(sys.argv[1:])

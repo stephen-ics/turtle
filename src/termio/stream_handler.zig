@@ -1920,8 +1920,18 @@ pub const StreamHandler = struct {
             };
         };
 
+        // A page is a widget. Unless it asked for the panel, it goes over
+        // a placeholder in the text, which the renderer now looks for.
+        const panel = req.panel and req.isPage();
+        if (req.isPage() and !panel) self.renderer_state.media.widgets = true;
+
         self.surfaceMessageWriter(.{ .desktop_notification = .init(
-            if (drawn) Media.inline_notification_title else Media.notification_title,
+            if (drawn)
+                Media.inline_notification_title
+            else if (panel)
+                Media.panel_notification_title
+            else
+                Media.notification_title,
             req.full,
         ) });
     }

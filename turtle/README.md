@@ -142,18 +142,25 @@ falls back to thumbnails stacked in the top right corner of the split.
 The thumbnails are drawn by the shared core. Opening a file on a click, and
 the corner fallback, are in the macOS app only.
 
-### Widgets beside a terminal
+### Widgets in a terminal
 
-Showing an HTML file the same way opens it as a widget: a live page in a
-panel that shares the split with the terminal. The terminal reflows to the
-room that is left, and the panel's left edge drags to resize it. The panel
-reloads when the file changes, so a program updates its widget by writing
-the file again. There is one widget per split. The buttons in the panel's
-header reload it, open it in your browser, and close it.
+A widget is an HTML page drawn in the terminal's text, where it scrolls
+with everything else. The program makes room for it with a placeholder: a
+run of lines, each nothing but `[widget ID K/N]`, with K counting from 1 to
+N. Turtle looks for those lines on screen and draws the page over them. The
+numbers let it place the page when only part of the placeholder is in view.
 
 ```sh
+# Say which page the placeholder named "report" stands for: the id is the
+# file name without its extension
 printf '\e]777;notify;turtle-media;/tmp/report.html\a'
+
+# Print the placeholder, six rows tall
+for k in 1 2 3 4 5 6; do echo "[widget report $k/6]"; done
 ```
+
+The page reloads when the file changes, so a program updates its widget by
+writing the file again.
 
 The page is drawn over the terminal's background, with readable default
 text. Turtle gives it the terminal's colors as the CSS variables
@@ -167,6 +174,13 @@ inside it or a website, and control characters are removed so the text
 stays one line. Since that line runs as a command if the terminal is at a
 shell prompt, an HTML file gets the same trust as the program that asked to
 show it.
+
+With `full=/tmp/report.html|panel=1` the page opens in a panel that shares
+the split with the terminal instead, with no placeholder needed. The
+panel's left edge drags to resize it, and the buttons in its header reload
+it, open it in your browser, and close it.
+
+Widgets are in the macOS app only.
 
 ## Claude Code
 
@@ -223,9 +237,12 @@ skill below tells it so.
 `claude/skills/turtle-show` is a Claude Code skill that teaches Claude to
 show you things in Turtle: an image or a video it made, or a widget, which
 is a page it writes for a chart, a diagram, a mock-up or a set of choices.
-Buttons in a widget can send your choice back to Claude as your next
-message. Symlink the directory into `~/.claude/skills/`. A widget closes
-when the session ends.
+The widget appears inside Claude's reply, over a placeholder block Claude
+prints for it. Buttons in a widget can send your choice back to Claude as
+your next message. Symlink the directory into `~/.claude/skills/`.
+
+`turtle-show page.html` at a shell prompt prints the placeholder itself,
+and `turtle-show --panel page.html` uses the side panel.
 
 ### Several accounts
 

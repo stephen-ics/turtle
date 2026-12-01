@@ -61,6 +61,14 @@ extension Ghostty {
         /// Turtle: the HTML file shown in a panel beside this terminal, if any.
         @Published private(set) var widget: Widget?
 
+        /// Turtle: the pages programs in this terminal showed as widgets,
+        /// oldest first. Each is drawn over its placeholder in the text
+        /// while the core says that is on screen.
+        @Published private(set) var inlineWidgets: [InlineWidget] = []
+
+        /// The most inline widgets kept per surface. Each holds a web view.
+        private static let inlineWidgetLimit = 8
+
         /// The most media kept per surface. Older items are dropped.
         private static let mediaLimit = 50
 
@@ -120,9 +128,7 @@ extension Ghostty {
                   FileManager.default.isReadableFile(atPath: url.path) else { return }
 
             if ["html", "htm"].contains(url.pathExtension.lowercased()) {
-                // Showing the same file again reloads it.
-                let revision = widget?.url == url ? (widget?.revision ?? 0) + 1 : 0
-                widget = Widget(url: url, revision: revision)
+                registerInlineWidget(url: url)
                 return
             }
 
@@ -149,6 +155,60 @@ extension Ghostty {
         /// Turtle: close the widget panel.
         func closeWidget() {
             widget = nil
+        }
+
+        /// Turtle: show the page at `path` in the panel beside this terminal.
+        func showPanelWidget(path: String) {
+            let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            guard ["html", "htm"].contains(url.pathExtension.lowercased()),
+                  FileManager.default.isReadableFile(atPath: url.path) else { return }
+            // Showing the same file again reloads it.
+            let revision = widget?.url == url ? (widget?.revision ?? 0) + 1 : 0
+            widget = Widget(url: url, revision: revision)
+        }
+
+        /// Turtle: remember a page as an inline widget. It appears once its
+        /// placeholder, which names it by `InlineWidget.id(for:)`, is on
+        /// screen.
+        private func registerInlineWidget(url: URL) {
+            let id = InlineWidget.id(for: url)
+            if let index = inlineWidgets.firstIndex(where: { $0.id == id }) {
+                // Showing the same file again reloads it.
+                var item = inlineWidgets[index]
+                let revision = item.widget.url == url ? item.widget.revision + 1 : 0
+                item.widget = Widget(url: url, revision: revision)
+                inlineWidgets[index] = item
+                return
+            }
+
+            inlineWidgets.append(InlineWidget(id: id, widget: Widget(url: url)))
+            if inlineWidgets.count > Self.inlineWidgetLimit {
+                inlineWidgets.removeFirst(inlineWidgets.count - Self.inlineWidgetLimit)
+            }
+        }
+
+        /// Turtle: the core found, moved or lost a widget's placeholder.
+        /// `message` is `ID X Y WIDTH HEIGHT OFFSET TOTAL`, in pixels.
+        func setWidgetFrame(_ message: String) {
+            let parts = message.split(separator: " ")
+            guard parts.count == 7 else { return }
+            let numbers = parts.dropFirst().compactMap { Double($0) }
+            guard numbers.count == 6 else { return }
+            guard let index = inlineWidgets.firstIndex(where: { $0.id == parts[0] }) else { return }
+
+            guard numbers[3] > 0 else {
+                inlineWidgets[index].visible = false
+                return
+            }
+
+            let rect = convertFromBacking(NSRect(
+                x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3]))
+            let scale = convertFromBacking(NSSize(width: numbers[4], height: numbers[5]))
+            inlineWidgets[index].frame = InlineWidget.Frame(
+                rect: CGRect(x: rect.minX, y: abs(rect.minY), width: rect.width, height: abs(rect.height)),
+                offset: abs(scale.width),
+                totalHeight: abs(scale.height))
+            inlineWidgets[index].visible = true
         }
 
         /// Triggers a brief highlight animation on this surface.

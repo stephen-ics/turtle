@@ -190,6 +190,14 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// last drawn against. Its own colors are mixed from them.
         label_colors: [2]terminal.color.RGB = @splat(.{}),
 
+        /// Turtle: where widget placeholders are on screen as of the last
+        /// updateFrame, and what the surface was last told about them.
+        /// See renderer.State.Media.Widget.
+        widget_runs: renderer.State.Media.Widget.Runs = .{},
+        widget_runs_sent: renderer.State.Media.Widget.Runs = .{},
+        widget_size_sent: renderer.Size = undefined,
+        widget_runs_dirty: bool = false,
+
         /// Set to true after the Kitty image placements are rebuilt. Like
         /// `cells_rebuilt`, this means the next frame must be drawn. This
         /// matters when the images change but no cell does, for example
@@ -1416,6 +1424,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 overlay_features: []const Overlay.Feature,
                 label: renderer.State.Label,
                 label_menu: renderer.State.LabelMenu,
+                widget_runs: renderer.State.Media.Widget.Runs,
             };
 
             // Update all our data as tightly as possible within the mutex.
@@ -1573,8 +1582,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .overlay_features = overlay_features,
                     .label = state.label,
                     .label_menu = state.label_menu,
+                    .widget_runs = if (state.media.widgets)
+                        widgetRuns(state.terminal)
+                    else
+                        .{},
                 };
             };
+
+            // Turtle: tell the surface when a widget placeholder moved.
+            // The message goes out in drawFrame.
+            self.widget_runs = critical.widget_runs;
+            self.widget_runs_dirty = true;
 
             // Outside the critical area, complete the update we began
             // within it. This must be done before anything reads the
@@ -1788,6 +1806,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .scrollbar = self.scrollbar,
                 }, .instant) > 0) self.scrollbar_dirty = false;
             };
+
+            defer if (self.widget_runs_dirty) self.sendWidgetFrames();
 
             // Let our graphics API do any bookkeeping, etc.
             // that it needs to do before / after `drawFrame`.
@@ -3672,6 +3692,108 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     @intCast(render.glyph.offset_y),
                 },
             }, cursor_style);
+        }
+
+        /// Turtle: find the widget placeholders in the rows on screen.
+        ///
+        /// Precondition: the renderer state mutex is held.
+        fn widgetRuns(t: *terminal.Terminal) renderer.State.Media.Widget.Runs {
+            const Widget = renderer.State.Media.Widget;
+            var runs: Widget.Runs = .{};
+            const screen = t.screens.active;
+            var buf: [256]u8 = undefined;
+            for (0..t.rows) |y| {
+                const pin = screen.pages.pin(.{ .viewport = .{
+                    .x = 0,
+                    .y = @intCast(y),
+                } }) orelse {
+                    runs.add(y, null);
+                    continue;
+                };
+                const cells = pin.node.page().getCells(pin.rowAndCell().row);
+                const len = @min(cells.len, buf.len);
+                for (cells[0..len], buf[0..len]) |cell, *c| {
+                    const cp = cell.codepoint();
+                    c.* = if (cp >= 0x20 and cp < 0x7f) @intCast(cp) else ' ';
+                }
+                runs.add(y, Widget.parseMarker(buf[0..len]));
+            }
+            return runs;
+        }
+
+        /// Turtle: tell the surface about widget placeholders that moved,
+        /// appeared or left the screen since it was last told. A message
+        /// that doesn't fit in the mailbox is tried again next frame.
+        fn sendWidgetFrames(self: *Self) void {
+            const Media = renderer.State.Media;
+            const size = self.size;
+            const resized = !std.meta.eql(size, self.widget_size_sent);
+            var pending = false;
+
+            // Placeholders that are gone.
+            var i: usize = 0;
+            while (i < self.widget_runs_sent.len) {
+                const sent = &self.widget_runs_sent.items[i];
+                if (self.widget_runs.find(sent.id.get()) != null) {
+                    i += 1;
+                    continue;
+                }
+                var buf: [64]u8 = undefined;
+                const body = std.fmt.bufPrint(&buf, "{s} 0 0 0 0 0 0", .{sent.id.get()}) catch unreachable;
+                if (self.surface_mailbox.push(.{ .desktop_notification = .init(
+                    Media.widget_frame_notification_title,
+                    body,
+                ) }, .instant) == 0) {
+                    pending = true;
+                    i += 1;
+                    continue;
+                }
+                self.widget_runs_sent.len -= 1;
+                self.widget_runs_sent.items[i] = self.widget_runs_sent.items[self.widget_runs_sent.len];
+            }
+
+            // Placeholders that are new or somewhere else.
+            for (self.widget_runs.slice()) |*run| {
+                const sent: ?*Media.Widget.Run = for (self.widget_runs_sent.items[0..self.widget_runs_sent.len]) |*s| {
+                    if (std.mem.eql(u8, s.id.get(), run.id.get())) break s;
+                } else null;
+                if (sent) |s| {
+                    if (!resized and s.eql(run)) continue;
+                }
+
+                // Two columns stay free on the right, as on the left.
+                const cols = size.grid().columns;
+                const width_cols: u32 = @max(8, @as(u32, cols) -| (@as(u32, run.column) + 2));
+                var buf: [128]u8 = undefined;
+                const body = std.fmt.bufPrint(&buf, "{s} {} {} {} {} {} {}", .{
+                    run.id.get(),
+                    size.padding.left + @as(u32, run.column) * size.cell.width,
+                    size.padding.top + @as(u32, run.row) * size.cell.height,
+                    width_cols * size.cell.width,
+                    @as(u32, run.count) * size.cell.height,
+                    @as(u32, run.first - 1) * size.cell.height,
+                    @as(u32, run.total) * size.cell.height,
+                }) catch unreachable;
+                if (self.surface_mailbox.push(.{ .desktop_notification = .init(
+                    Media.widget_frame_notification_title,
+                    body,
+                ) }, .instant) == 0) {
+                    pending = true;
+                    continue;
+                }
+
+                if (sent) |s| {
+                    s.* = run.*;
+                } else if (self.widget_runs_sent.len < Media.Widget.max_visible) {
+                    self.widget_runs_sent.items[self.widget_runs_sent.len] = run.*;
+                    self.widget_runs_sent.len += 1;
+                }
+            }
+
+            if (!pending) {
+                self.widget_size_sent = size;
+                self.widget_runs_dirty = false;
+            }
         }
 
         /// Turtle: draw the label over the end of the first row and, if it

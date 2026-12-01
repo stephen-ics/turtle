@@ -1181,6 +1181,10 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
                     .tray
                 else if (std.mem.eql(u8, media_title, rendererpkg.State.Media.inline_notification_title))
                     .@"inline"
+                else if (std.mem.eql(u8, media_title, rendererpkg.State.Media.panel_notification_title))
+                    .panel
+                else if (std.mem.eql(u8, media_title, rendererpkg.State.Media.widget_frame_notification_title))
+                    .frame
                 else
                     null;
             if (media_mode) |mode| {

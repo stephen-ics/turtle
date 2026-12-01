@@ -12,6 +12,76 @@ extension Ghostty {
         var revision: Int = 0
     }
 
+    /// Turtle: a widget drawn in the terminal's text, over the placeholder
+    /// the program printed for it.
+    struct InlineWidget: Identifiable, Equatable {
+        /// The name the placeholder uses for the page. See `id(for:)`.
+        let id: String
+        var widget: Widget
+
+        /// Where the placeholder was last seen, and whether it is on
+        /// screen now. The web view stays alive while it is not, so the
+        /// page keeps its state when the text scrolls away and back.
+        var frame: Frame?
+        var visible = false
+
+        struct Frame: Equatable {
+            /// The part of the placeholder that is on screen, in the
+            /// surface's coordinates, from its top left.
+            var rect: CGRect
+
+            /// How much of the page is above that part, and how tall the
+            /// whole page is.
+            var offset: CGFloat
+            var totalHeight: CGFloat
+        }
+
+        /// The id of a page: its file name without the extension, with
+        /// anything but letters, digits, `-` and `_` made a `-`, cut to 24
+        /// characters. `turtle-show` prints placeholders by the same rule.
+        static func id(for url: URL) -> String {
+            let stem = url.deletingPathExtension().lastPathComponent
+            let cleaned = stem.unicodeScalars.map { scalar -> Character in
+                let allowed = scalar.isASCII &&
+                    (CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_")
+                return allowed ? Character(scalar) : "-"
+            }
+            return String(String(cleaned).prefix(24))
+        }
+    }
+
+    /// Turtle: draws an inline widget over its placeholder. Only the part
+    /// of the placeholder on screen is given to us, so the page is shifted
+    /// up inside a window of that size.
+    struct InlineWidgetView: View {
+        let item: InlineWidget
+        let background: Color
+        let onPrompt: (String) -> Void
+
+        var body: some View {
+            if let frame = item.frame {
+                WidgetWebView(
+                    widget: item.widget,
+                    reloads: 0,
+                    background: NSColor(background),
+                    title: .constant(""),
+                    onPrompt: onPrompt)
+                    .frame(width: frame.rect.width, height: frame.totalHeight)
+                    .offset(y: -frame.offset)
+                    .frame(width: frame.rect.width, height: frame.rect.height, alignment: .top)
+                    .background(background)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(Color(NSColor.separatorColor), lineWidth: 1)
+                    )
+                    .position(x: frame.rect.midX, y: frame.rect.midY)
+                    .opacity(item.visible ? 1 : 0)
+                    .allowsHitTesting(item.visible)
+            }
+        }
+    }
+
     /// Turtle: the panel beside a terminal that shows its widget.
     struct SurfaceWidgetPanel: View {
         let widget: Widget

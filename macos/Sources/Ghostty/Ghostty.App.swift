@@ -1643,6 +1643,10 @@ extension Ghostty {
                         surfaceView.showMedia(path: path, inTray: false)
                     case GHOSTTY_SHOW_MEDIA_OPEN:
                         surfaceView.openMedia(path: path)
+                    case GHOSTTY_SHOW_MEDIA_PANEL:
+                        surfaceView.showPanelWidget(path: path)
+                    case GHOSTTY_SHOW_MEDIA_FRAME:
+                        surfaceView.setWidgetFrame(path)
                     default:
                         surfaceView.showMedia(path: path)
                     }

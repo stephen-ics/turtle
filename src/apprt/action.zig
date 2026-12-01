@@ -893,6 +893,16 @@ pub const ShowMedia = struct {
         /// The user clicked the file's thumbnail. Open it at full size.
         open,
 
+        /// Show the file, a page, in the panel beside the terminal.
+        panel,
+
+        /// Not a file: `path` says where a widget's placeholder is on
+        /// screen, as `ID X Y WIDTH HEIGHT OFFSET TOTAL` in pixels. The
+        /// app draws the page it has for that id over the rectangle,
+        /// shifted up by OFFSET out of a full height of TOTAL. A height
+        /// of zero means the placeholder is no longer on screen.
+        frame,
+
         test "ghostty.h ShowMedia.Mode" {
             try lib.checkGhosttyHEnum(Mode, "GHOSTTY_SHOW_MEDIA_");
         }

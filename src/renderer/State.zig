@@ -160,6 +160,14 @@ pub const Media = struct {
     /// was drawn in the terminal, so the app only has to remember it.
     pub const inline_notification_title = "turtle-media-inline";
 
+    /// The title the terminal thread uses for a page that asked for the
+    /// panel beside the terminal (`panel=1`) instead of a place in it.
+    pub const panel_notification_title = "turtle-media-panel";
+
+    /// The title the renderer uses to tell the surface where a widget's
+    /// placeholder is on screen. See `Widget`.
+    pub const widget_frame_notification_title = "turtle-widget-frame";
+
     pub const capacity = 64;
 
     /// Thumbnails use the image ids from here to here plus `capacity`.
@@ -269,6 +277,10 @@ pub const Media = struct {
     entries: [capacity]Entry = @splat(.{}),
     next: u8 = 0,
 
+    /// True once a program in this terminal has shown a widget. Until
+    /// then the renderer doesn't look for widget placeholders.
+    widgets: bool = false,
+
     /// Take the next slot for the file at `path` and return the image id
     /// its thumbnail must use. Null if the path is empty or too long.
     pub fn add(self: *Media, path: []const u8) ?u32 {
@@ -319,6 +331,9 @@ pub const Media = struct {
         anchors: [max_anchors][]const u8 = undefined,
         anchor_count: usize = 0,
 
+        /// `panel=1`: show a page in the panel beside the terminal.
+        panel: bool = false,
+
         pub const max_anchors = 6;
 
         pub fn parse(body: []const u8) Request {
@@ -339,6 +354,8 @@ pub const Media = struct {
                     req.full = value;
                 } else if (std.mem.eql(u8, key, "thumb")) {
                     req.thumb = value;
+                } else if (std.mem.eql(u8, key, "panel")) {
+                    req.panel = std.mem.eql(u8, value, "1");
                 } else if (std.mem.eql(u8, key, "anchor")) {
                     if (value.len == 0 or req.anchor_count == max_anchors) continue;
                     req.anchors[req.anchor_count] = value;
@@ -350,6 +367,218 @@ pub const Media = struct {
 
         pub fn anchorSlice(self: *const Request) []const []const u8 {
             return self.anchors[0..self.anchor_count];
+        }
+
+        /// True if the file is a page, which is shown as a widget.
+        pub fn isPage(self: *const Request) bool {
+            return std.ascii.endsWithIgnoreCase(self.full, ".html") or
+                std.ascii.endsWithIgnoreCase(self.full, ".htm");
+        }
+    };
+
+    /// Turtle: a widget is a page drawn in the terminal's text, over a
+    /// placeholder the program printed to make room for it.
+    ///
+    /// The placeholder is a run of lines, each one nothing but
+    ///
+    ///   [widget ID K/N]
+    ///
+    /// with K counting from 1 to N. The id says which page goes there, and
+    /// the numbers let the page be placed when only part of the run is on
+    /// screen. The renderer looks for these lines in what is on screen and
+    /// tells the app where they are. The app draws the page over them.
+    pub const Widget = struct {
+        /// How many widgets can be on screen at once.
+        pub const max_visible = 4;
+
+        /// The longest id, and the most lines a placeholder may have.
+        pub const max_id = 24;
+        pub const max_lines = 80;
+
+        /// One line of a placeholder.
+        pub const Marker = struct {
+            id: []const u8,
+            index: u16,
+            total: u16,
+
+            /// The column the marker starts in.
+            column: u16,
+        };
+
+        /// Parse a line of the screen that is nothing but a marker.
+        pub fn parseMarker(line: []const u8) ?Marker {
+            const trimmed = std.mem.trim(u8, line, " ");
+            const prefix = "[widget ";
+            if (!std.mem.startsWith(u8, trimmed, prefix)) return null;
+            if (trimmed[trimmed.len - 1] != ']') return null;
+            const body = trimmed[prefix.len .. trimmed.len - 1];
+
+            const space = std.mem.indexOfScalar(u8, body, ' ') orelse return null;
+            const id = body[0..space];
+            if (id.len == 0 or id.len > max_id) return null;
+            for (id) |c| {
+                if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return null;
+            }
+
+            const numbers = body[space + 1 ..];
+            const slash = std.mem.indexOfScalar(u8, numbers, '/') orelse return null;
+            const index = std.fmt.parseInt(u16, numbers[0..slash], 10) catch return null;
+            const total = std.fmt.parseInt(u16, numbers[slash + 1 ..], 10) catch return null;
+            if (index == 0 or index > total or total > max_lines) return null;
+
+            return .{
+                .id = id,
+                .index = index,
+                .total = total,
+                .column = @intCast(std.mem.indexOfScalar(u8, line, '[').?),
+            };
+        }
+
+        /// The part of one widget's placeholder that is on screen.
+        pub const Run = struct {
+            id: Text(max_id) = .{},
+            column: u16 = 0,
+
+            /// The first row of the run, and how many rows it has.
+            row: u16 = 0,
+            count: u16 = 0,
+
+            /// The number of the placeholder line on the first row, from
+            /// 1, and how many lines the whole placeholder has.
+            first: u16 = 0,
+            total: u16 = 0,
+
+            pub fn eql(self: *const Run, other: *const Run) bool {
+                return std.mem.eql(u8, self.id.get(), other.id.get()) and
+                    self.column == other.column and
+                    self.row == other.row and
+                    self.count == other.count and
+                    self.first == other.first and
+                    self.total == other.total;
+            }
+        };
+
+        /// The runs on screen. Feed it every row from the top with `add`.
+        pub const Runs = struct {
+            items: [max_visible]Run = @splat(.{}),
+            len: usize = 0,
+
+            /// The run the previous row belonged to.
+            open: ?usize = null,
+
+            pub fn add(self: *Runs, row: usize, marker_: ?Marker) void {
+                const marker = marker_ orelse {
+                    self.open = null;
+                    return;
+                };
+
+                // The next line of the run above?
+                if (self.open) |i| {
+                    const run = &self.items[i];
+                    if (std.mem.eql(u8, run.id.get(), marker.id) and
+                        marker.total == run.total and
+                        marker.index == run.first + run.count and
+                        row == run.row + run.count)
+                    {
+                        run.count += 1;
+                        return;
+                    }
+                }
+
+                // A new run. If the widget already has one further up, as
+                // when a program shows its own output twice, the lower
+                // one is where the page goes.
+                const slot = for (self.items[0..self.len], 0..) |*run, i| {
+                    if (std.mem.eql(u8, run.id.get(), marker.id)) break i;
+                } else slot: {
+                    if (self.len == max_visible) {
+                        self.open = null;
+                        return;
+                    }
+                    self.len += 1;
+                    break :slot self.len - 1;
+                };
+
+                var run: Run = .{
+                    .column = marker.column,
+                    .row = @intCast(row),
+                    .count = 1,
+                    .first = marker.index,
+                    .total = marker.total,
+                };
+                run.id.set(marker.id);
+                self.items[slot] = run;
+                self.open = slot;
+            }
+
+            pub fn slice(self: *const Runs) []const Run {
+                return self.items[0..self.len];
+            }
+
+            pub fn find(self: *const Runs, id: []const u8) ?*const Run {
+                for (self.slice()) |*run| {
+                    if (std.mem.eql(u8, run.id.get(), id)) return run;
+                }
+                return null;
+            }
+        };
+
+        test "parseMarker takes a line that is only a marker" {
+            const testing = std.testing;
+            const m = parseMarker("    [widget chart-1 3/14]   ").?;
+            try testing.expectEqualStrings("chart-1", m.id);
+            try testing.expectEqual(@as(u16, 3), m.index);
+            try testing.expectEqual(@as(u16, 14), m.total);
+            try testing.expectEqual(@as(u16, 4), m.column);
+
+            try testing.expect(parseMarker("") == null);
+            try testing.expect(parseMarker("see [widget chart-1 3/14]") == null);
+            try testing.expect(parseMarker("[widget chart-1 3/14] and more") == null);
+            try testing.expect(parseMarker("[widget chart-1 0/14]") == null);
+            try testing.expect(parseMarker("[widget chart-1 15/14]") == null);
+            try testing.expect(parseMarker("[widget chart-1 1/900]") == null);
+            try testing.expect(parseMarker("[widget bad/id 1/4]") == null);
+            try testing.expect(parseMarker("[widget chart-1 x/4]") == null);
+            try testing.expect(parseMarker("[widget chart-1]") == null);
+        }
+
+        test "runs follow placeholders down the screen" {
+            const testing = std.testing;
+            var runs: Runs = .{};
+
+            // A placeholder whose first two lines are scrolled off the top.
+            runs.add(0, parseMarker("  [widget a 3/5]"));
+            runs.add(1, parseMarker("  [widget a 4/5]"));
+            runs.add(2, parseMarker("  [widget a 5/5]"));
+            runs.add(3, null);
+            runs.add(4, parseMarker("[widget b 1/2]"));
+            runs.add(5, parseMarker("[widget b 2/2]"));
+            try testing.expectEqual(@as(usize, 2), runs.len);
+
+            const a = runs.find("a").?;
+            try testing.expectEqual(@as(u16, 0), a.row);
+            try testing.expectEqual(@as(u16, 3), a.count);
+            try testing.expectEqual(@as(u16, 3), a.first);
+            try testing.expectEqual(@as(u16, 5), a.total);
+            try testing.expectEqual(@as(u16, 2), a.column);
+
+            const b = runs.find("b").?;
+            try testing.expectEqual(@as(u16, 4), b.row);
+            try testing.expectEqual(@as(u16, 2), b.count);
+
+            // The same widget again further down takes over.
+            runs.add(6, null);
+            runs.add(7, parseMarker("[widget a 1/5]"));
+            try testing.expectEqual(@as(usize, 2), runs.len);
+            try testing.expectEqual(@as(u16, 7), runs.find("a").?.row);
+            try testing.expectEqual(@as(u16, 1), runs.find("a").?.count);
+
+            // A line out of order starts over instead of extending.
+            var broken: Runs = .{};
+            broken.add(0, parseMarker("[widget c 1/5]"));
+            broken.add(1, parseMarker("[widget c 3/5]"));
+            try testing.expectEqual(@as(u16, 1), broken.find("c").?.row);
+            try testing.expectEqual(@as(u16, 3), broken.find("c").?.first);
         }
     };
 

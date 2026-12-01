@@ -29,26 +29,48 @@ this for files you made or found that the user should look at.
 
 ## Widgets
 
-A widget is one HTML file shown as a live page in a panel beside the
-terminal. Use it for anything the user would rather look at or click than
-read: a chart, a diagram, a comparison table, a mock-up, a form with
-choices, a small calculator.
+A widget is one HTML file shown as a live page inside your reply, the way a
+chart or a form appears inline in a chat app. Use it for anything the user
+would rather look at or click than read: a chart, a diagram, a comparison
+table, a mock-up, a form with choices, a small calculator.
 
-1. Write one self-contained `.html` file. Put it in your scratchpad
-   directory if you have one, otherwise in the project's temporary or build
-   output directory. Do not put it where it would be committed.
-2. Run `turtle-show /absolute/path/to/widget.html`.
-3. Tell the user in one line what you put there.
+1. Write one self-contained `.html` file. Give it a short, distinct name,
+   such as `latency-chart.html`: the name is how Turtle tells widgets
+   apart. Put it in your scratchpad directory if you have one, otherwise in
+   the project's temporary or build output directory. Do not put it where
+   it would be committed.
+2. Run `turtle-show --rows 14 /absolute/path/to/latency-chart.html`. Pick
+   the number of rows to fit the page: a row is about 18 pixels tall, so 14
+   rows is about 250 pixels. The most is 80.
+3. Put the widget's placeholder in your reply, where the widget should
+   appear. The command tells you the lines. They go in a fenced code block
+   with nothing else in it:
 
-To change a widget, write the file again. The panel reloads by itself, so
-there is no need to run `turtle-show` twice. `turtle-show --clear` closes it.
-There is one widget per split, and a new one replaces the old one.
+   ````
+   ```
+   [widget latency-chart 1/14]
+   [widget latency-chart 2/14]
+   ...every line up to...
+   [widget latency-chart 14/14]
+   ```
+   ````
+
+   Write every line out, one per line, in order. Turtle draws the page over
+   those lines, so the user never sees them. Without them there is no room
+   for the widget and it does not appear.
+4. Say what the widget shows in a sentence before or after the block.
+
+To change a widget, write the file again. It reloads by itself, so there is
+no need to run `turtle-show` or print the placeholder twice. A new file
+name is a new widget and needs its own placeholder.
 
 ### Writing the page
 
-- The panel is narrow, often 400 to 600 pixels wide, and the user can resize
-  it. Lay out for that: one column, no fixed widths, `max-width: 100%` on
-  images, SVG and canvas.
+- The widget is as wide as the conversation, which changes with the user's
+  window and splits, and exactly as tall as the rows you asked for. Lay out
+  for that: no fixed widths, `max-width: 100%` on images, SVG and canvas,
+  and content that fits the height. Taller content scrolls inside the
+  widget, which is awkward, so ask for more rows instead.
 - Do not set a page background. The page is drawn over the terminal's own
   background, and text is already readable by default. Turtle defines
   `--turtle-background` and `--turtle-foreground` and sets `color-scheme` to

@@ -5,7 +5,8 @@
 #   claude-as <account> [claude arguments...]
 #       Run `claude` logged in as <account>. The first run asks you to log in.
 #       Inside the session, `/switch` restarts it as the next account with
-#       the conversation resumed, and `/switch <account>` picks one.
+#       the conversation resumed, and `/switch <account>` picks one. In
+#       Turtle, so does picking an account from the label in the corner.
 #
 #   claude-as --add <account>
 #       Set up <account> and log in to it without starting a session.
@@ -205,7 +206,14 @@ run_as() {
   # A session asks for a switch by writing the account, the conversation
   # and the conversation's file here, one per line, before it exits.
   control="${TMPDIR:-/tmp}/claude-as-$$.switch"
-  trap 'rm -f "$control"' EXIT
+
+  # In Turtle, also switch when an account is picked from the label's menu.
+  watcher=""
+  if [ -p "${TURTLE_EVENTS:-}" ]; then
+    watch_menu >/dev/null 2>&1 &
+    watcher=$!
+  fi
+  trap 'rm -f "$control" "$control.session"; [ -z "$watcher" ] || kill "$watcher" 2>/dev/null' EXIT
 
   while :; do
     prepare_account "$account"
@@ -223,6 +231,7 @@ run_as() {
 
     status=0
     claude "$@" || status=$?
+    rm -f "$control.session"
     [ -s "$control" ] || exit "$status"
 
     {
@@ -237,9 +246,46 @@ run_as() {
     echo "claude-as: now using $next ($(account_email "$next"))" >&2
     account="$next"
     # Only the conversation carries over. Other arguments, such as a
-    # prompt, were for the session that just ended.
-    set -- --resume "$session"
+    # prompt, were for the session that just ended. A session nothing was
+    # said in has no conversation to resume, so the next one starts new.
+    if grep -q '"type":"user"' "$transcript" 2>/dev/null; then
+      set -- --resume "$session"
+    else
+      set --
+    fi
   done
+}
+
+# Turtle draws a menu under the label in the corner of the terminal and,
+# when the user picks from it, writes the line `label-menu <item>` to the
+# pipe named by TURTLE_EVENTS. The items of our menu are accounts (see
+# `menu`), so wait for those lines and switch. This runs beside claude for
+# as long as `run_as` does.
+watch_menu() {
+  while [ -p "$TURTLE_EVENTS" ]; do
+    if read -r kind value <"$TURTLE_EVENTS"; then
+      [ "$kind" = label-menu ] || continue
+      request_switch "$value" || true
+    fi
+  done
+}
+
+# Have `run_as` restart the running session as another account. Unlike
+# `/switch` this comes from outside the session, so it relies on what the
+# session wrote down about itself when it started (see `session_hook`).
+request_switch() {
+  [ "$1" = default ] || [ -d "$accounts_dir/$1" ] || return 1
+  [ -n "$(account_email "$1")" ] || return 1
+  [ -s "$control.session" ] || return 1
+  {
+    read -r session
+    read -r transcript
+    read -r claude
+  } <"$control.session"
+  kill -0 "$claude" 2>/dev/null || return 1
+
+  printf '%s\n%s\n%s\n' "$1" "$session" "$transcript" >"$control"
+  kill -TERM "$claude"
 }
 
 # Claude Code stores the conversations for a directory in a folder named
@@ -306,6 +352,20 @@ list() {
   done
 }
 
+# Print the other logged in accounts as items for the menu of the label in
+# the corner of a Turtle terminal: `account=email|account=email`.
+menu() {
+  current="${CLAUDE_AS_ACCOUNT:-default}"
+  items=""
+  for name in $(accounts); do
+    [ "$name" = "$current" ] && continue
+    email="$(account_email "$name")"
+    [ -n "$email" ] || continue
+    items="${items:+$items|}$name=$email"
+  done
+  printf '%s\n' "$items"
+}
+
 # Print a field of the JSON a Claude Code hook is given.
 hook_field() {
   printf '%s' "$hook_input" |
@@ -332,6 +392,18 @@ session_pid() {
     pid="$parent"
   done
   return 1
+}
+
+# The Claude Code hook for the start of a session (see hooks.json). It
+# writes down the conversation, its file and the claude process, which is
+# what `request_switch` needs to switch a session from outside it.
+session_hook() {
+  hook_input="$(cat)"
+  [ -n "${CLAUDE_AS_CONTROL:-}" ] || exit 0
+  claude="$(session_pid)" || exit 0
+  printf '%s\n%s\n%s\n' \
+    "$(hook_field session_id)" "$(hook_field transcript_path)" "$claude" \
+    >"$CLAUDE_AS_CONTROL.session"
 }
 
 # The Claude Code hook behind `/switch` (see hooks.json). Claude Code calls
@@ -388,6 +460,8 @@ case "$1" in
     shift
     handoff "$@"
     ;;
+  --menu) menu ;;
+  --session-hook) session_hook ;;
   --switch-hook) switch_hook ;;
   -*) usage ;;
   *) run_as "$@" ;;

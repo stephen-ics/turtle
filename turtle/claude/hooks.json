@@ -9,6 +9,10 @@
           },
           {
             "type": "command",
+            "command": "claude-as --session-hook"
+          },
+          {
+            "type": "command",
             "command": "turtle-label --claude-account"
           }
         ]

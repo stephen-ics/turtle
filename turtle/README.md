@@ -85,6 +85,25 @@ printf '\e]777;notify;turtle-label;\a'
 The label is plain ASCII, at most 64 characters, and never wider than half
 the split. Longer labels lose their end.
 
+A label can open a menu when it is clicked. The program sends the items as
+`value=title`, separated by `|`:
+
+```sh
+printf '\e]777;notify;turtle-label-menu;staging=Staging|prod=Production\a'
+```
+
+The menu shows the titles, up to eight of them. Picking one doesn't type
+anything into the terminal. Turtle writes the line `label-menu <value>` to
+a pipe whose path every program in the split has in `TURTLE_EVENTS`, so
+only a program that reads the pipe hears about it, whatever else it is
+doing. If nothing is reading, the choice is dropped. A value may only have
+letters, digits and `._@+-` in it, and items that break this are left out.
+
+```sh
+# Wait for one choice
+read -r kind value <"$TURTLE_EVENTS"
+```
+
 ## Claude Code
 
 The `claude/` directory has three helpers and the files they need. Put the
@@ -116,8 +135,9 @@ Unlike `turtle-status`, `turtle-label` writes to the terminal Claude Code is
 running in rather than asking Claude Code to. Claude Code drops what a
 `SessionStart` hook asks it to send, because its screen isn't up yet.
 
-`turtle-label some text` sets any label from a shell, and `turtle-label` on
-its own removes it.
+`turtle-label some text` sets any label from a shell, `turtle-label --menu
+'a=First|b=Second' some text` gives it a menu, and `turtle-label` on its
+own removes it.
 
 ### Several accounts
 
@@ -144,6 +164,10 @@ the next logged in account and `/switch work` to a particular one. Claude
 Code exits and starts again as the other account with the conversation
 resumed, which takes a few seconds. The corner label shows the new address.
 
+In Turtle the corner label is also a menu of the other accounts. Click it
+and pick one to switch. This works in the middle of a turn too, which it
+ends.
+
 It needs three things from this directory:
 
 - `commands/switch.md` in `~/.claude/commands`, which makes `/switch` a
@@ -151,6 +175,9 @@ It needs three things from this directory:
 - The `UserPromptExpansion` hook from `hooks.json`, which does the work. It
   stops `/switch` before it reaches the model, so a switch costs nothing and
   still works when an account is out of usage.
+- The `claude-as --session-hook` hook from `hooks.json`, for the menu. It
+  notes which conversation the session is in, so that it can be switched
+  from outside.
 - Optionally `keybindings.json` in `~/.claude`, which binds alt+a to
   `/switch`. To put that on a Turtle key, add this to the config:
 

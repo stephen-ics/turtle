@@ -1,15 +1,20 @@
 #!/bin/sh
 # Show a short label in the top right corner of a Turtle terminal.
 #
-#   turtle-label <text>
-#       Show <text>.
+#   turtle-label [--menu <items>] <text>
+#       Show <text>. With --menu, clicking the label opens a menu. <items>
+#       is `value=title|value=title`: the menu shows the titles, and
+#       picking one writes the line `label-menu <value>` to the pipe named
+#       by $TURTLE_EVENTS for a program to read. A value may only have
+#       letters, digits and `._@+-` in it.
 #
 #   turtle-label
 #       Remove the label.
 #
 #   turtle-label --claude-account
 #       Show the email address of the Claude Code account in use. With
-#       `claude-as`, that is the account of the split it runs in.
+#       `claude-as`, that is the account of the split it runs in, and the
+#       label opens a menu of the other accounts to switch to.
 #
 # From a shell or script with a terminal, this sends the label to it.
 #
@@ -51,23 +56,44 @@ parent_terminal() {
   return 1
 }
 
+menu=""
 case "${1:-}" in
   -h | --help)
     sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2
     exit 2
     ;;
-  --claude-account) text="$(claude_account)" ;;
+  --claude-account)
+    text="$(claude_account)"
+    # A session can only be switched when claude-as is running it and
+    # Turtle is there to pass the choice on.
+    if [ -n "${CLAUDE_AS_CONTROL:-}" ] && [ -n "${TURTLE_EVENTS:-}" ] &&
+      command -v claude-as >/dev/null 2>&1; then
+      menu="$(claude-as --menu)"
+    fi
+    ;;
+  --menu)
+    [ $# -ge 2 ] || exit 2
+    menu="$2"
+    shift 2
+    text="$*"
+    ;;
   *) text="$*" ;;
 esac
 
 # Keep printable ASCII other than the double quote and the backslash. That
 # is all Turtle shows, and what is left needs no JSON escaping below.
-text="$(printf '%s' "$text" | LC_ALL=C tr -cd ' !#-[]-~')"
+clean() {
+  printf '%s' "$1" | LC_ALL=C tr -cd ' !#-[]-~'
+}
+text="$(clean "$text")"
+menu="$(clean "$menu")"
 
+# The menu is always sent, so that a label without one loses the menu the
+# label before it had.
 if [ -t 1 ]; then
-  printf '\033]777;notify;turtle-label;%s\007' "$text"
+  printf '\033]777;notify;turtle-label;%s\007\033]777;notify;turtle-label-menu;%s\007' "$text" "$menu"
 elif terminal="$(parent_terminal)"; then
-  printf '\033]777;notify;turtle-label;%s\007' "$text" >"$terminal"
+  printf '\033]777;notify;turtle-label;%s\007\033]777;notify;turtle-label-menu;%s\007' "$text" "$menu" >"$terminal"
 else
-  printf '{"terminalSequence":"\\u001b]777;notify;turtle-label;%s\\u0007"}\n' "$text"
+  printf '{"terminalSequence":"\\u001b]777;notify;turtle-label;%s\\u0007\\u001b]777;notify;turtle-label-menu;%s\\u0007"}\n' "$text" "$menu"
 fi

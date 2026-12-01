@@ -1,0 +1,122 @@
+#!/bin/sh
+# Run Claude Code as one of several accounts, and move a conversation from
+# one account to another.
+#
+#   claude-as <account> [claude arguments...]
+#       Run `claude` logged in as <account>. The first run asks you to log in.
+#
+#   claude-as --handoff <from> <to> [session-id]
+#       Copy a conversation started in this directory under <from> to <to>
+#       and resume it there. Without a session id, the most recent one is
+#       used.
+#
+#   claude-as --list
+#       List the accounts that have been set up.
+#
+# Each account is a separate Claude Code config directory, so each has its
+# own login, settings, and history. The account named `default` is the
+# normal ~/.claude. Other accounts live in $CLAUDE_ACCOUNTS_DIR, which
+# defaults to ~/.claude-accounts.
+
+set -eu
+
+accounts_dir="${CLAUDE_ACCOUNTS_DIR:-$HOME/.claude-accounts}"
+
+usage() {
+  sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2
+  exit 2
+}
+
+# Print the config directory for an account.
+config_dir() {
+  case "$1" in
+    "" | */* | .*)
+      echo "claude-as: invalid account name: $1" >&2
+      exit 2
+      ;;
+    default) echo "$HOME/.claude" ;;
+    *) echo "$accounts_dir/$1" ;;
+  esac
+}
+
+# Run claude as an account. The default account runs with CLAUDE_CONFIG_DIR
+# unset so that it behaves exactly like running `claude` directly.
+run_as() {
+  account="$1"
+  shift
+  if [ "$account" = default ]; then
+    unset CLAUDE_CONFIG_DIR
+  else
+    dir="$(config_dir "$account")"
+    mkdir -p "$dir"
+    export CLAUDE_CONFIG_DIR="$dir"
+  fi
+  exec claude "$@"
+}
+
+# Claude Code stores the conversations for a directory in a folder named
+# after its path with every character other than letters and digits
+# replaced by a dash.
+project_dir() {
+  printf '%s/projects/%s' "$1" "$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"
+}
+
+handoff() {
+  [ $# -ge 2 ] || usage
+  from="$1"
+  to="$2"
+  session="${3:-}"
+
+  from_dir="$(project_dir "$(config_dir "$from")")"
+  to_dir="$(project_dir "$(config_dir "$to")")"
+
+  if [ ! -d "$from_dir" ]; then
+    echo "claude-as: account '$from' has no conversations for this directory" >&2
+    echo "  looked in: $from_dir" >&2
+    exit 1
+  fi
+
+  if [ -z "$session" ]; then
+    # Most recently modified conversation.
+    newest="$(ls -t "$from_dir"/*.jsonl 2>/dev/null | head -n 1)"
+    if [ -z "$newest" ]; then
+      echo "claude-as: account '$from' has no conversations for this directory" >&2
+      exit 1
+    fi
+    session="$(basename "$newest" .jsonl)"
+  fi
+
+  source_file="$from_dir/$session.jsonl"
+  if [ ! -f "$source_file" ]; then
+    echo "claude-as: no conversation $session under account '$from'" >&2
+    exit 1
+  fi
+
+  mkdir -p "$to_dir"
+  if [ -e "$to_dir/$session.jsonl" ] && ! cmp -s "$source_file" "$to_dir/$session.jsonl"; then
+    # Don't clobber a copy that has since continued under the other account.
+    echo "claude-as: account '$to' already has a different copy of $session" >&2
+    echo "  resume it with: claude-as $to --resume $session" >&2
+    exit 1
+  fi
+  cp -p "$source_file" "$to_dir/$session.jsonl"
+
+  echo "claude-as: resuming $session as '$to'" >&2
+  run_as "$to" --resume "$session"
+}
+
+[ $# -ge 1 ] || usage
+case "$1" in
+  -h | --help) usage ;;
+  --list)
+    echo default
+    [ -d "$accounts_dir" ] && ls -1 "$accounts_dir"
+    exit 0
+    ;;
+  --handoff)
+    shift
+    handoff "$@"
+    ;;
+  -*) usage ;;
+  *) run_as "$@" ;;
+esac

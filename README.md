@@ -1,3 +1,23 @@
+<!-- TURTLE -->
+<h1>
+<p align="center">
+  <img src="images/turtle/turtle-icon.svg" alt="Turtle logo" width="128">
+  <br>Turtle
+</h1>
+  <p align="center">
+    A personal fork of <a href="https://ghostty.org">Ghostty</a> with split layouts
+    <br />
+    and background tints that show what the program in each split is doing.
+    <br />
+    <a href="turtle/README.md">What Turtle adds, and how to build it</a>
+  </p>
+</p>
+
+Everything below is Ghostty's own README, kept so the fork stays easy to
+merge with upstream.
+
+---
+
 <!-- LOGO -->
 <h1>
 <p align="center">

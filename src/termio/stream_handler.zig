@@ -1848,10 +1848,31 @@ pub const StreamHandler = struct {
         title: []const u8,
         body: []const u8,
     ) !void {
+        // Turtle: a notification titled `turtle-status` carries a program
+        // status in its body instead of something to show the user. This
+        // exists for programs that can only emit notification sequences.
+        // Claude Code hooks, for example, may send OSC 777 but not OSC 7501.
+        if (std.mem.eql(u8, title, program_status_notification_title)) {
+            const state = std.meta.stringToEnum(
+                terminal.osc.Command.ProgramStatus.State,
+                body,
+            ) orelse {
+                log.warn("ignoring unknown program status notification state={s}", .{body});
+                return;
+            };
+            self.setProgramStatus(state);
+            return;
+        }
+
         self.surfaceMessageWriter(.{
             .desktop_notification = .init(title, body),
         });
     }
+
+    /// The title of a desktop notification (OSC 9, OSC 777) that is treated
+    /// as a program status report rather than shown to the user. The body
+    /// is the state, such as `blocked`.
+    pub const program_status_notification_title = "turtle-status";
 
     /// Send a report to the pty.
     pub fn sendSizeReport(self: *StreamHandler, style: terminal.SizeReportStyle) void {
@@ -1977,11 +1998,19 @@ pub const StreamHandler = struct {
             .query => return,
         };
 
+        self.setProgramStatus(report.state);
+    }
+
+    /// Tint the background for the given program status.
+    fn setProgramStatus(
+        self: *StreamHandler,
+        state: terminal.osc.Command.ProgramStatus.State,
+    ) void {
         if (!self.program_status_background.enabled) return;
 
         const target: terminal.osc.color.Target = .{ .dynamic = .background };
         const color = self.program_status_background.color(
-            report.state,
+            state,
             self.terminal.colors.background.default,
         ) orelse {
             // Back to the normal background.

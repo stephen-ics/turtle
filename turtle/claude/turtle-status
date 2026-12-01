@@ -1,0 +1,31 @@
+#!/bin/sh
+# Report a program status to Turtle, which tints the terminal background to
+# match.
+#
+#   turtle-status working|done|blocked|error|idle|clear
+#
+# From a Claude Code hook (see hooks.json), this prints the JSON that asks
+# Claude Code to send the status to the terminal. Hooks have no terminal of
+# their own, and Claude Code only passes on a few sequences, one of which is
+# an OSC 777 notification. Turtle treats a notification titled
+# `turtle-status` as a status instead of showing it.
+#
+# From a shell or script with a terminal, it sends the status directly.
+
+state="${1:-}"
+
+case "$state" in
+  working | done | blocked | error | idle | clear) ;;
+  *)
+    echo "usage: turtle-status working|done|blocked|error|idle|clear" >&2
+    exit 2
+    ;;
+esac
+
+if [ -t 1 ]; then
+  printf '\033]777;notify;turtle-status;%s\007' "$state"
+else
+  # Claude Code hook output. The state is one of the fixed words above, so
+  # it needs no JSON escaping.
+  printf '{"terminalSequence":"\\u001b]777;notify;turtle-status;%s\\u0007"}\n' "$state"
+fi

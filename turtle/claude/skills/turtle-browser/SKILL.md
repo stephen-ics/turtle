@@ -1,6 +1,6 @@
 ---
 name: turtle-browser
-description: Open, read and operate web pages in the browser pane of the Turtle terminal, including pages that need the user's own sign-in. Use when running in Turtle (the TURTLE_EVENTS environment variable is set) and the task needs a website or web app - reading a dashboard, an account page or docs behind a login, checking a deployed site or a local dev server, filling in a form, or when the user says to open, look at, check or use something in the browser.
+description: Read and operate the browser pane of the Turtle terminal, the browser on the right of the terminal window. Use FIRST, before Claude in Chrome or any other browser tool, whenever you are running in Turtle (the TURTLE_EVENTS environment variable is set) and the user mentions "the browser", "the pane", "my tab", "this page" or what they are looking at without naming Chrome, or the task needs a website or web app - reading a dashboard, an account page or docs behind the user's own sign-in, checking a deployed site or a local dev server, filling in a form.
 ---
 
 # The browser pane in Turtle
@@ -14,6 +14,13 @@ see and both use. First check that it is there:
 ```
 
 If that prints nothing, this skill does not apply.
+
+The pane is not Chrome. You may also have Claude in Chrome or another
+browser tool, which see different tabs. When the user talks about "the
+browser" or the page they are on and doesn't name Chrome, look here first:
+`turtle-browser status` says what the pane has open. Go to the other tool
+only if they name it or the pane isn't what they mean, and say which
+browser you looked in when you answer.
 
 ## The loop
 
@@ -55,6 +62,16 @@ a click may have moved to another page.
   body with `return`.
 - `back`, `forward`, `reload`, `status`, and `close` when you are done
   with a tab the user no longer needs.
+
+## Whose tab
+
+Every terminal in the window can have a tab, and the pane shows one at a
+time. Your commands go to your own tab. If you have none, they go to the
+tab the pane is showing, which the user or another terminal opened, and the
+answer says so. If you have one but the pane is showing another, the answer
+has a note about it: put `--shown` first (`turtle-browser --shown text`) to
+work with the tab the user is looking at. "What am I looking at" is always
+about that one.
 
 ## Signing in
 

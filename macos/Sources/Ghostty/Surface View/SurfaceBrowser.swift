@@ -132,37 +132,66 @@ extension Ghostty {
             }
         }
 
+        /// Which tab a request is for: the terminal's own, or, if it has
+        /// none or the request asks for it (`shown`), the tab the pane of
+        /// its window is showing. That one may be another terminal's, or
+        /// one the user opened by hand, and is what they mean by "the
+        /// page I'm on".
         private func run(_ request: [String: Any], for surface: SurfaceView) async -> Browser.Response {
             let command = request["cmd"] as? String ?? ""
+            let own = browser(for: surface)
+            let showing = tabs(in: Self.windowSurfaces(of: surface)).max { $0.activation < $1.activation }
+            let wantsShown = request["shown"] as? Bool == true
+            let target = wantsShown ? showing : (own ?? showing)
+
+            let response: Browser.Response
             switch command {
             case "open":
-                let existing = browser(for: surface)
-                let browser = existing ?? make(for: surface)
+                if wantsShown {
+                    guard let showing else { return .noTab }
+                    response = await showing.open(request)
+                    break
+                }
+                let browser = own ?? make(for: surface)
                 // A new tab comes forward. One that is already up is left
                 // where it is, since the user may be busy in another.
-                if existing == nil || !browser.shown {
+                if own == nil || !browser.shown {
                     activate(browser)
                 }
                 return await browser.open(request)
 
             case "show":
-                guard let browser = browser(for: surface) else { return .noTab }
-                activate(browser)
-                return .ok(browser.statusLine)
+                guard let target else { return .noTab }
+                activate(target)
+                return .ok(target.statusLine)
 
             case "hide":
                 hide(in: Self.windowSurfaces(of: surface))
                 return .ok("hidden")
 
             case "close":
-                guard let browser = browser(for: surface) else { return .ok("no tab was open") }
-                close(browser)
+                guard let closing = wantsShown ? showing : own else { return .ok("no tab was open") }
+                close(closing)
                 return .ok("closed")
 
             default:
-                guard let browser = browser(for: surface) else { return .noTab }
-                return await browser.run(command, request)
+                guard let target else { return .noTab }
+                response = await target.run(command, request)
             }
+
+            // Say whose tab that was, when it isn't plainly the terminal's
+            // own tab in front.
+            guard response.ok, let target else { return response }
+            if target.surfaceID != surface.id {
+                return .ok(response.text +
+                    "\nnote: this is the tab the pane is showing. Another terminal or the user opened it.")
+            }
+            if let showing, showing !== target {
+                return .ok(response.text +
+                    "\nnote: the pane is showing a different tab: \(showing.statusLine.dropFirst(6)). " +
+                    "Add --shown to a command to work with that one.")
+            }
+            return response
         }
     }
 
@@ -206,7 +235,8 @@ extension Ghostty {
             static func error(_ text: String) -> Response { .init(ok: false, text: text) }
 
             static let noTab = Response.error(
-                "This terminal has no browser tab. Open a page first: turtle-browser open <url>")
+                "The browser pane has no tab for this terminal, and shows none. " +
+                "Open a page first: turtle-browser open <url>")
         }
 
         init(surface: OSSurfaceView) {

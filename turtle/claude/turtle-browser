@@ -45,6 +45,17 @@
 #       Move through the tab's history, say where it is, bring it to the
 #       front of the pane, hide the pane, or close the tab.
 #
+#   turtle-browser --hook-start
+#       For a Claude Code SessionStart hook (see hooks.json): tell Claude
+#       that this terminal has a browser pane, so that "the browser" means
+#       the pane before it means anything else Claude can reach.
+#
+#   turtle-browser --shown <command> ...
+#       A terminal's commands go to its own tab. If it has none they go to
+#       the tab the pane is showing, which another terminal or the user may
+#       have opened. `--shown` picks that tab even when the terminal has
+#       one of its own.
+#
 # Fields for passwords, one-time codes and card details can't be typed into
 # from here. Those are for the user to fill in, in the pane.
 #
@@ -285,10 +296,46 @@ def build(command, args):
     usage()
 
 
+HOOK_CONTEXT = (
+    "This session runs in the Turtle terminal. Turtle has its own browser pane, on the "
+    "right of the window this terminal is in, which the user sees and uses, and which "
+    "you read and operate with the `turtle-browser` command (load the turtle-browser "
+    "skill first). It is separate from Chrome and from any other browser tool you have. "
+    "When the user says \"the browser\", \"the pane\", \"my tab\", \"this page\" or "
+    "asks what they are looking at, without naming Chrome, they most likely mean this "
+    "pane: check it first with `turtle-browser status`. Use Claude in Chrome or another "
+    "browser tool only when the user names it, or when the pane does not have what they "
+    "mean."
+)
+
+
+def hook_start():
+    """Answer a SessionStart hook with what Claude should know about the
+    pane. In any other terminal there is no pane, and nothing to say."""
+    if not os.environ.get("TURTLE_EVENTS"):
+        return
+    print(json.dumps({
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": HOOK_CONTEXT,
+        }
+    }))
+
+
 def main(args):
     if not args or args[0] in ("-h", "--help", "help"):
         usage()
+    if args[0] == "--hook-start":
+        hook_start()
+        return
+    shown = args[0] == "--shown"
+    if shown:
+        args = args[1:]
+        if not args:
+            usage()
     payload, timeout = build(args[0], args[1:])
+    if shown:
+        payload["shown"] = True
     ok, text = ask(payload, timeout)
     if ok:
         print(text)

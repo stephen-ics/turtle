@@ -213,7 +213,9 @@ keybind = cmd+shift+b=toggle_browser
 ```
 
 With tabs from more than one terminal of a window, a strip above the
-address picks between them. The pane's left edge drags to resize it. A file
+address picks between them. A terminal's commands go to its own tab. One
+with no tab reaches the tab the pane is showing instead, and `turtle-browser
+--shown <command>` picks that tab from a terminal that has its own. The pane's left edge drags to resize it. A file
 a page downloads goes to your Downloads folder.
 
 A program can't type into a field for a password, a one-time code or card
@@ -304,6 +306,11 @@ it. When a page asks for a password or a code, Claude asks you to enter it
 in the pane and carries on when you say you are done. Symlink the directory
 into `~/.claude/skills/`, and `turtle-browser` into a directory on your
 `PATH`.
+
+`turtle-browser --hook-start` in the SessionStart hook (see `hooks.json`)
+tells each session in Turtle that the pane exists. Without it, a Claude
+that also has Claude in Chrome takes "the browser" to mean Chrome and
+looks there first.
 
 ### A key that opens Claude Code
 

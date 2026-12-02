@@ -18,6 +18,10 @@
           {
             "type": "command",
             "command": "turtle-show --hook-end"
+          },
+          {
+            "type": "command",
+            "command": "turtle-browser --hook-start"
           }
         ]
       }

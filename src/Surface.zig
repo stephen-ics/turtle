@@ -6052,6 +6052,12 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             .{ .path = "", .mode = .browser },
         ),
 
+        .toggle_dashboard => return try self.rt_app.performAction(
+            .{ .surface = self },
+            .show_media,
+            .{ .path = "", .mode = .dashboard },
+        ),
+
         .toggle_background_opacity => return try self.rt_app.performAction(
             .{ .surface = self },
             .toggle_background_opacity,

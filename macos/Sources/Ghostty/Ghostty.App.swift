@@ -1651,6 +1651,10 @@ extension Ghostty {
                         Task { @MainActor in
                             Ghostty.BrowserStore.shared.request(path: path, from: surfaceView)
                         }
+                    case GHOSTTY_SHOW_MEDIA_DASHBOARD:
+                        Task { @MainActor in
+                            Ghostty.BrowserStore.shared.toggleDashboard(for: surfaceView)
+                        }
                     default:
                         surfaceView.showMedia(path: path)
                     }

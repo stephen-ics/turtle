@@ -908,6 +908,11 @@ pub const ShowMedia = struct {
         /// `<path>.res`. An empty path shows or hides the pane.
         browser,
 
+        /// Not a file either: show or hide the dashboard, the pane with
+        /// what goes for every terminal, such as the usage of the
+        /// accounts programs in them run on. `path` is empty.
+        dashboard,
+
         test "ghostty.h ShowMedia.Mode" {
             try lib.checkGhosttyHEnum(Mode, "GHOSTTY_SHOW_MEDIA_");
         }

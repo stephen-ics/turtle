@@ -745,6 +745,7 @@ typedef enum {
   GHOSTTY_SHOW_MEDIA_PANEL,
   GHOSTTY_SHOW_MEDIA_FRAME,
   GHOSTTY_SHOW_MEDIA_BROWSER,
+  GHOSTTY_SHOW_MEDIA_DASHBOARD,
 } ghostty_action_show_media_mode_e;
 
 // apprt.action.ShowMedia.C

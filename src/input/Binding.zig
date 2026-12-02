@@ -886,6 +886,13 @@ pub const Action = union(enum) {
     /// app only.
     toggle_browser,
 
+    /// Turtle: show or hide the dashboard, in the same pane on the right
+    /// of the window as the browser. It is the same in every window: for
+    /// now, how much of their usage allowance your Claude accounts have
+    /// spent, each one and all together, as `turtle-usage` reports it.
+    /// This is in the macOS app only.
+    toggle_dashboard,
+
     /// Toggle the quick terminal.
     ///
     /// The quick terminal, also known as the "Quake-style" or drop-down
@@ -1520,6 +1527,7 @@ pub const Action = union(enum) {
             .toggle_mouse_reporting,
             .toggle_command_palette,
             .toggle_browser,
+            .toggle_dashboard,
             .toggle_background_opacity,
             .show_on_screen_keyboard,
             .reset_window_size,

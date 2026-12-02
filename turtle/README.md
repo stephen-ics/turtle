@@ -232,9 +232,33 @@ remote host can't make a request.
 Passkeys and the system password manager's autofill don't work in the pane.
 It is in the macOS app only.
 
+### A dashboard
+
+The same pane has a dashboard, which belongs to no terminal: it is in the
+pane of every window, and stays across restarts until you put it away.
+For now it shows usage: how much of their allowance your Claude accounts
+have spent. On top, every limit pooled over the accounts, then each
+account by itself, with the 5-hour session, the week for all models, and
+the week for each model that has a limit of its own, such as Fable.
+
+```
+keybind = cmd+shift+d=toggle_dashboard
+```
+
+By itself the dashboard is a narrow column. With a browser tab open too,
+the two share the pane, and a strip at its top picks between them. The
+figures are read again every minute while a dashboard is on screen, and
+not at all while none is.
+
+They come from `turtle-usage`, which the app runs and which also prints
+them in a terminal. It has to be on your `PATH`, or in `~/.local/bin`. See
+"Usage of all accounts" below for where it gets them.
+
+The dashboard is in the macOS app only.
+
 ## Claude Code
 
-The `claude/` directory has five helpers and the files they need. Put the
+The `claude/` directory has six helpers and the files they need. Put the
 directory on your `PATH`, or symlink the scripts into a directory that is.
 
 ### Status colors for Claude Code
@@ -432,6 +456,34 @@ messages that say a plan's limit was hit ("You've hit your ... limit"), not
 on a request that was turned away for a moment. Since the hook works
 unseen, it notes what it saw and did in `limit-hook.log` in the accounts
 directory.
+
+### Usage of all accounts
+
+`turtle-usage` prints how much of its usage allowance each account has
+spent, and above that the same limits pooled over all of them:
+
+```
+All 2 accounts
+  Session     ░░░░░░░░░░░░░░░░░░░░   0.0%
+  All models  ██████░░░░░░░░░░░░░░  28.1%  resets in 10h 00m
+  Fable       ████████░░░░░░░░░░░░  39.9%  resets Sun 3:59 PM
+```
+
+A pooled figure is the share of the accounts' combined allowance that is
+spent. An account counts by the size of its plan, so 80% of a Max 20x plan
+and 0% of a Max 5x plan pool to 64%. `turtle-usage --json` gives the same
+as JSON, which is what the dashboard in Turtle reads.
+
+The figures are the ones Claude Code's `/usage` screen shows. They come
+from the same place, which is not a documented interface and may change:
+`https://api.anthropic.com/api/oauth/usage`, asked once per account with
+the login Claude Code keeps for that account, in the Keychain on macOS.
+The login is read and sent there and nowhere else. It is never renewed by
+`turtle-usage`, since that would sign Claude Code out of the account. A
+login lasts some hours, and Claude Code renews it whenever the account is
+used. For an account whose login has run out, the last figures read are
+shown with their age, and a limit whose window has ended since then counts
+as unspent.
 
 ### Moving a cloud session to another account
 

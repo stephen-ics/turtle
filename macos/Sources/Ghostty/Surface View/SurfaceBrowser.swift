@@ -60,12 +60,61 @@ extension Ghostty {
             browsers.removeAll { $0.surfaceID == surfaceID }
         }
 
-        /// Show or hide the pane of a terminal's window. With nothing to
-        /// show, the terminal gets an empty tab to type an address into.
+        /// Whether the dashboard is in the pane. Unlike a browser tab it
+        /// belongs to no terminal, so it is in the pane of every window,
+        /// and is remembered when the app is quit.
+        @Published private(set) var dashboardShown = UserDefaults.standard.bool(forKey: BrowserStore.dashboardKey) {
+            didSet { UserDefaults.standard.set(dashboardShown, forKey: Self.dashboardKey) }
+        }
+
+        /// The dashboard's turn in `clock`, as `Browser.activation` is a
+        /// tab's.
+        private(set) var dashboardActivation = 0
+
+        private static let dashboardKey = "TurtleDashboardShown"
+
+        /// Whether the dashboard is what the pane with these tabs shows.
+        func dashboardInFront(of tabs: [Browser]) -> Bool {
+            guard dashboardShown else { return false }
+            return tabs.allSatisfy { $0.activation < dashboardActivation }
+        }
+
+        func showDashboard() {
+            objectWillChange.send()
+            clock += 1
+            dashboardActivation = clock
+            dashboardShown = true
+        }
+
+        func hideDashboard() {
+            dashboardShown = false
+        }
+
+        /// The key binding for the dashboard: bring it to the front of the
+        /// pane, or put it away if it is there already.
+        func toggleDashboard(for surface: SurfaceView) {
+            let shown = tabs(in: Self.windowSurfaces(of: surface))
+            if dashboardInFront(of: shown) {
+                hideDashboard()
+            } else {
+                showDashboard()
+            }
+        }
+
+        /// The key binding for the browser: show or hide the tabs of a
+        /// terminal's window. With nothing to show, the terminal gets an
+        /// empty tab to type an address into.
         func toggle(for surface: SurfaceView) {
             let surfaces = Self.windowSurfaces(of: surface)
-            if !tabs(in: surfaces).isEmpty {
-                hide(in: surfaces)
+            let shown = tabs(in: surfaces)
+            if !shown.isEmpty {
+                // Behind the dashboard, they come forward instead.
+                if dashboardInFront(of: shown) {
+                    activate(browser(for: surface).flatMap { $0.shown ? $0 : nil }
+                        ?? shown.max { $0.activation < $1.activation } ?? shown[0])
+                } else {
+                    hide(in: surfaces)
+                }
                 return
             }
 
@@ -845,29 +894,38 @@ extension Ghostty {
 
         /// The width the user dragged the pane to. Zero until they do.
         @AppStorage("TurtleBrowserPaneWidth") private var storedWidth: Double = 0
+        @AppStorage("TurtleDashboardPaneWidth") private var storedDashboardWidth: Double = 0
         @State private var dragStartWidth: CGFloat?
 
         private static let minWidth: CGFloat = 320
+        private static let minDashboardWidth: CGFloat = 260
         private static let minTerminalWidth: CGFloat = 280
 
         var body: some View {
             let tabs = store.tabs(in: surfaces)
-            if let current = tabs.max(by: { $0.activation < $1.activation }) {
+            let current = tabs.max(by: { $0.activation < $1.activation })
+            let dashboard = store.dashboardInFront(of: tabs)
+            if store.dashboardShown || current != nil {
+                let width = paneWidth(wide: !tabs.isEmpty)
                 HStack(spacing: 0) {
-                    resizeHandle
+                    resizeHandle(width: width, wide: !tabs.isEmpty)
 
                     VStack(spacing: 0) {
-                        if tabs.count > 1 {
-                            tabStrip(tabs, current: current)
+                        if tabs.count + (store.dashboardShown ? 1 : 0) > 1 {
+                            tabStrip(tabs, current: dashboard ? nil : current)
                             Divider()
                         }
-                        BrowserToolbar(browser: current) {
-                            store.hide(in: surfaces)
-                        }
-                        .id(current.id)
-                        Divider()
-                        BrowserPage(browser: current)
+                        if dashboard {
+                            DashboardView(onHide: { store.hideDashboard() })
+                        } else if let current {
+                            BrowserToolbar(browser: current) {
+                                store.hide(in: surfaces)
+                            }
                             .id(current.id)
+                            Divider()
+                            BrowserPage(browser: current)
+                                .id(current.id)
+                        }
                     }
                 }
                 .frame(width: width)
@@ -879,15 +937,26 @@ extension Ghostty {
             surfaces.first?.window?.contentLayoutRect.width ?? 1200
         }
 
-        private var width: CGFloat {
-            let most = max(windowWidth - Self.minTerminalWidth, Self.minWidth)
-            let wanted = storedWidth > 0 ? CGFloat(storedWidth) : windowWidth * 0.45
-            return min(max(wanted, Self.minWidth), most)
+        /// A pane with a page in it is wide. With only the dashboard it is
+        /// a narrow column, and each keeps the width it was dragged to.
+        private func paneWidth(wide: Bool) -> CGFloat {
+            let least = wide ? Self.minWidth : Self.minDashboardWidth
+            let most = max(windowWidth - Self.minTerminalWidth, least)
+            let stored = wide ? storedWidth : storedDashboardWidth
+            let wanted = stored > 0 ? CGFloat(stored) : (wide ? windowWidth * 0.45 : 340)
+            return min(max(wanted, least), most)
         }
 
-        private func tabStrip(_ tabs: [Browser], current: Browser) -> some View {
+        private func tabStrip(_ tabs: [Browser], current: Browser?) -> some View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
+                    if store.dashboardShown {
+                        PaneTab(
+                            label: "Usage",
+                            selected: current == nil,
+                            onSelect: { store.showDashboard() },
+                            onClose: { store.hideDashboard() })
+                    }
                     ForEach(tabs) { tab in
                         BrowserTab(
                             browser: tab,
@@ -902,7 +971,7 @@ extension Ghostty {
         }
 
         /// The left edge of the pane, which drags to resize it.
-        private var resizeHandle: some View {
+        private func resizeHandle(width: CGFloat, wide: Bool) -> some View {
             Rectangle()
                 .fill(Color(NSColor.separatorColor))
                 .frame(width: 1)
@@ -920,20 +989,30 @@ extension Ghostty {
                         .onChanged { drag in
                             let start = dragStartWidth ?? width
                             dragStartWidth = start
-                            storedWidth = Double(start - drag.translation.width)
+                            let dragged = Double(start - drag.translation.width)
+                            if wide {
+                                storedWidth = dragged
+                            } else {
+                                storedDashboardWidth = dragged
+                            }
                         }
                         .onEnded { _ in
                             dragStartWidth = nil
-                            storedWidth = Double(width)
+                            let settled = Double(paneWidth(wide: wide))
+                            if wide {
+                                storedWidth = settled
+                            } else {
+                                storedDashboardWidth = settled
+                            }
                         }
                 )
         }
     }
 
-    /// One tab of the strip above the toolbar, shown when a window has
-    /// more than one.
-    private struct BrowserTab: View {
-        @ObservedObject var browser: Browser
+    /// One tab of the strip at the top of the pane, shown when the pane
+    /// has more than one thing in it.
+    private struct PaneTab: View {
+        let label: String
         let selected: Bool
         let onSelect: () -> Void
         let onClose: () -> Void
@@ -965,6 +1044,18 @@ extension Ghostty {
             .foregroundStyle(selected ? .primary : .secondary)
             .contentShape(Rectangle())
             .onTapGesture(perform: onSelect)
+        }
+    }
+
+    /// The tab of a browser, named after its page.
+    private struct BrowserTab: View {
+        @ObservedObject var browser: Browser
+        let selected: Bool
+        let onSelect: () -> Void
+        let onClose: () -> Void
+
+        var body: some View {
+            PaneTab(label: label, selected: selected, onSelect: onSelect, onClose: onClose)
         }
 
         private var label: String {

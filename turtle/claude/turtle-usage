@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+# Show how much of each Claude account's usage allowance is spent, and how
+# much of all of them together.
+#
+#   turtle-usage
+#       Print the limits of every account `claude-as` knows: the 5-hour
+#       session, the week for all models, and the week for each model that
+#       has a limit of its own, such as Fable. Above them, the same limits
+#       pooled over the accounts.
+#
+#   turtle-usage --json
+#       The same as JSON, which is what Turtle's dashboard reads.
+#
+# A pooled figure is the share of the accounts' combined allowance that is
+# spent. An account counts by the size of its plan, so 80% of a Max 20x
+# plan and 0% of a Max 5x plan pool to 64%.
+#
+# The figures come from the endpoint behind Claude Code's own /usage
+# screen, asked once per account with the login Claude Code keeps for it
+# (in the Keychain on macOS, in `.credentials.json` elsewhere). The login
+# is only read and only sent to api.anthropic.com. It is never refreshed
+# here, because that would sign Claude Code out. A login that has run out
+# is renewed by Claude Code the next time that account is used, and until
+# then the account's last known figures are shown, marked with their age.
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+KEYCHAIN_SERVICE = "Claude Code-credentials"
+
+HOME = os.path.expanduser("~")
+ACCOUNTS_DIR = os.environ.get("CLAUDE_ACCOUNTS_DIR") or os.path.join(HOME, ".claude-accounts")
+CACHE = os.path.join(ACCOUNTS_DIR, "usage-cache.json")
+
+
+def accounts():
+    """Every account as (name, config file, config directory), the default
+    one first. The default account's directory is None: it is the plain
+    ~/.claude, whose config file sits in the home directory."""
+    found = [("default", os.path.join(HOME, ".claude.json"), None)]
+    try:
+        names = sorted(os.listdir(ACCOUNTS_DIR))
+    except OSError:
+        names = []
+    for name in names:
+        directory = os.path.join(ACCOUNTS_DIR, name)
+        if name.startswith(".") or not os.path.isdir(directory):
+            continue
+        found.append((name, os.path.join(directory, ".claude.json"), directory))
+    return found
+
+
+def profile(config_file):
+    """The email address and plan size an account's config file records."""
+    try:
+        with open(config_file) as source:
+            account = json.load(source).get("oauthAccount") or {}
+    except (OSError, ValueError):
+        return "", ""
+    tier = account.get("organizationRateLimitTier") or account.get("userRateLimitTier") or ""
+    return account.get("emailAddress") or "", tier
+
+
+def login(directory):
+    """The login Claude Code keeps for an account, or None."""
+    # Claude Code names an account's Keychain item after its config
+    # directory, and uses a file where there is no Keychain.
+    stored = os.path.join(directory or os.path.join(HOME, ".claude"), ".credentials.json")
+    raw = None
+    if os.path.exists(stored):
+        try:
+            with open(stored) as source:
+                raw = source.read()
+        except OSError:
+            raw = None
+    elif sys.platform == "darwin":
+        service = KEYCHAIN_SERVICE
+        if directory:
+            service += "-" + hashlib.sha256(directory.encode()).hexdigest()[:8]
+        try:
+            result = subprocess.run(
+                ["/usr/bin/security", "find-generic-password", "-s", service, "-w"],
+                capture_output=True, text=True, timeout=8,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode == 0:
+            raw = result.stdout
+    if not raw:
+        return None
+    try:
+        return json.loads(raw).get("claudeAiOauth") or None
+    except ValueError:
+        return None
+
+
+def weight(tier):
+    """How much an account counts in a pooled figure: its plan's size."""
+    match = re.search(r"max_(\d+)x", tier or "")
+    if match:
+        return int(match.group(1))
+    return 1
+
+
+def plan_name(tier, subscription):
+    match = re.search(r"max_(\d+)x", tier or "")
+    if match:
+        return "Max %sx" % match.group(1)
+    if subscription:
+        return subscription.replace("_", " ").title()
+    return ""
+
+
+def epoch(text):
+    """An ISO time from the endpoint as seconds, or None."""
+    if not text:
+        return None
+    try:
+        return int(datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        return None
+
+
+def window(key, label, percent, resets):
+    try:
+        percent = float(percent or 0)
+    except (TypeError, ValueError):
+        percent = 0.0
+    return {"key": key, "label": label, "percent": round(percent, 1), "resets_at": epoch(resets)}
+
+
+def limits_from(response):
+    """The limits of one account, from the endpoint's answer, in the order
+    they are shown: session, week, then each model's or surface's own."""
+    found = {}
+
+    for entry in response.get("limits") or []:
+        if not isinstance(entry, dict):
+            continue
+        kind = str(entry.get("kind") or "")
+        group = str(entry.get("group") or "")
+        scope = entry.get("scope") or {}
+        model = ((scope.get("model") or {}).get("display_name")) if isinstance(scope, dict) else None
+        surface = scope.get("surface") if isinstance(scope, dict) else None
+        if isinstance(surface, dict):
+            surface = surface.get("display_name") or surface.get("id")
+        if model:
+            key, label = "model:" + model, model
+        elif surface:
+            key, label = "surface:" + str(surface), str(surface)
+        elif kind == "weekly_all":
+            key, label = "weekly", "All models"
+        elif "session" in kind or "five_hour" in kind or group == "session":
+            key, label = "session", "Session"
+        else:
+            key, label = kind or "other", (kind or "other").replace("_", " ").capitalize()
+        percent = entry.get("percent_precise")
+        if percent is None:
+            percent = entry.get("percent")
+        found[key] = window(key, label, percent, entry.get("resets_at"))
+
+    def older(field, key, label):
+        value = response.get(field)
+        if key not in found and isinstance(value, dict):
+            percent = value.get("utilization_precise")
+            if percent is None:
+                percent = value.get("utilization")
+            found[key] = window(key, label, percent, value.get("resets_at"))
+
+    older("five_hour", "session", "Session")
+    older("seven_day", "weekly", "All models")
+    older("seven_day_opus", "model:Opus", "Opus")
+    older("seven_day_sonnet", "model:Sonnet", "Sonnet")
+
+    # No session entry means no 5-hour window is open: nothing is spent.
+    found.setdefault("session", window("session", "Session", 0, None))
+    return sorted(found.values(), key=order)
+
+
+def order(limit):
+    key = limit["key"]
+    if key == "session":
+        return (0, "")
+    if key == "weekly":
+        return (1, "")
+    if key.startswith("model:"):
+        return (2, key)
+    return (3, key)
+
+
+def fetch(token):
+    request = urllib.request.Request(USAGE_URL, headers={
+        "Authorization": "Bearer " + token,
+        "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent": "claude-code/turtle-usage",
+        "Accept": "application/json",
+    })
+    with urllib.request.urlopen(request, timeout=12) as response:
+        return json.load(response)
+
+
+def read_cache():
+    try:
+        with open(CACHE) as source:
+            cache = json.load(source)
+        return cache if isinstance(cache, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_cache(cache):
+    try:
+        os.makedirs(ACCOUNTS_DIR, exist_ok=True)
+        partial = CACHE + ".partial"
+        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as out:
+            json.dump(cache, out)
+        os.replace(partial, CACHE)
+    except OSError:
+        pass
+
+
+def expire(limits, now):
+    """Zero the limits whose window has ended since they were read."""
+    fresh = []
+    for limit in limits:
+        limit = dict(limit)
+        if limit.get("resets_at") and limit["resets_at"] <= now:
+            limit["percent"] = 0.0
+            limit["resets_at"] = None
+        fresh.append(limit)
+    return fresh
+
+
+def read_account(entry, cached, now):
+    name, config_file, directory = entry
+    email, tier = profile(config_file)
+    if not email:
+        return None
+    stored = login(directory)
+    tier = (stored or {}).get("rateLimitTier") or tier
+    account = {
+        "name": name,
+        "email": email,
+        "plan": plan_name(tier, (stored or {}).get("subscriptionType")),
+        "weight": weight(tier),
+        "limits": [],
+        "as_of": None,
+        "note": "",
+    }
+
+    problem = ""
+    if not stored or not stored.get("accessToken"):
+        problem = "no login found"
+    elif stored.get("expiresAt") and stored["expiresAt"] / 1000 <= now + 30:
+        problem = "login has run out; use this account in Claude Code to renew it"
+    else:
+        try:
+            account["limits"] = limits_from(fetch(stored["accessToken"]))
+            account["as_of"] = now
+            return account
+        except urllib.error.HTTPError as error:
+            if error.code in (401, 403):
+                problem = "login was refused; use this account in Claude Code to renew it"
+            else:
+                problem = "the usage service answered %d" % error.code
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            problem = "couldn't reach the usage service"
+
+    account["note"] = problem
+    old = cached.get(name) if isinstance(cached.get(name), dict) else None
+    if old and old.get("email") == email and isinstance(old.get("limits"), list):
+        account["limits"] = expire(old["limits"], now)
+        account["as_of"] = old.get("as_of")
+    return account
+
+
+def pool(accounts):
+    """Each limit over all accounts that have figures: the share of their
+    combined allowance that is spent."""
+    with_figures = [a for a in accounts if a["limits"]]
+    keys = {}
+    for account in with_figures:
+        for limit in account["limits"]:
+            keys.setdefault(limit["key"], limit["label"])
+    pooled = []
+    for key, label in keys.items():
+        spent = total = 0.0
+        resets = []
+        for account in with_figures:
+            total += account["weight"]
+            for limit in account["limits"]:
+                if limit["key"] == key:
+                    spent += account["weight"] * limit["percent"]
+                    if limit.get("resets_at") and limit["percent"] > 0:
+                        resets.append(limit["resets_at"])
+        pooled.append({
+            "key": key,
+            "label": label,
+            "percent": round(spent / total, 1) if total else 0.0,
+            # When the first of the spent allowance comes back.
+            "resets_at": min(resets) if resets else None,
+        })
+    return sorted(pooled, key=order)
+
+
+def collect():
+    now = int(time.time())
+    cached = read_cache()
+    entries = accounts()
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(entries)))) as workers:
+        read = list(workers.map(lambda entry: read_account(entry, cached, now), entries))
+    found = [account for account in read if account]
+
+    for account in found:
+        if account["as_of"] == now:
+            cached[account["name"]] = {
+                "email": account["email"],
+                "limits": account["limits"],
+                "as_of": now,
+            }
+    write_cache({a["name"]: cached[a["name"]] for a in found if a["name"] in cached})
+    return {"updated": now, "accounts": found, "pooled": pool(found)}
+
+
+def bar(percent, width=20):
+    filled = max(0, min(width, int(round(percent / 100.0 * width))))
+    return "█" * filled + "░" * (width - filled)
+
+
+def when(seconds, now):
+    """A reset time for people: `in 3h 20m`, or the day for a far one."""
+    if not seconds:
+        return ""
+    left = seconds - now
+    if left <= 0:
+        return ""
+    if left < 3600:
+        return "resets in %dm" % max(1, left // 60)
+    if left < 86400:
+        return "resets in %dh %02dm" % (left // 3600, left % 3600 // 60)
+    return "resets " + datetime.fromtimestamp(seconds).strftime("%a %-I:%M %p")
+
+
+def age(seconds, now):
+    if not seconds or now - seconds < 90:
+        return ""
+    passed = now - seconds
+    if passed < 3600:
+        return "%dm ago" % (passed // 60)
+    if passed < 86400:
+        return "%dh ago" % (passed // 3600)
+    return "%dd ago" % (passed // 86400)
+
+
+def print_limits(limits, now):
+    width = max([len(limit["label"]) for limit in limits] + [10])
+    for limit in limits:
+        print("  %-*s  %s %5.1f%%  %s" % (
+            width, limit["label"], bar(limit["percent"]), limit["percent"],
+            when(limit.get("resets_at"), now),
+        ))
+
+
+def print_report(report):
+    now = report["updated"]
+    with_figures = [a for a in report["accounts"] if a["limits"]]
+    if not report["accounts"]:
+        print("No Claude account is signed in.")
+        return
+    if len(with_figures) > 1:
+        print("All %d accounts" % len(with_figures))
+        print_limits(report["pooled"], now)
+        print()
+    for account in report["accounts"]:
+        title = account["name"]
+        if account["email"]:
+            title += "  " + account["email"]
+        if account["plan"]:
+            title += "  " + account["plan"]
+        print(title)
+        if account["note"]:
+            old = age(account["as_of"], now)
+            print("  " + account["note"] + (" (figures from %s)" % old if old else ""))
+        if account["limits"]:
+            print_limits(account["limits"], now)
+        print()
+
+
+def main(args):
+    if args and args[0] in ("-h", "--help"):
+        with open(os.path.realpath(__file__)) as source:
+            for line in list(source)[1:]:
+                if not line.startswith("#"):
+                    break
+                print(line[2:].rstrip("\n"), file=sys.stderr)
+        sys.exit(2)
+    report = collect()
+    if args and args[0] == "--json":
+        json.dump(report, sys.stdout)
+        print()
+    else:
+        print_report(report)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

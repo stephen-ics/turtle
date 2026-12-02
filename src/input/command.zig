@@ -746,6 +746,12 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = i18n.N_("Show or hide the browser pane beside the terminals."),
         }},
 
+        .toggle_dashboard => comptime &.{.{
+            .action = .toggle_dashboard,
+            .title = i18n.N_("Toggle Dashboard"),
+            .description = i18n.N_("Show or hide the dashboard with your Claude accounts' usage."),
+        }},
+
         .check_for_updates => comptime &.{.{
             .action = .check_for_updates,
             .title = i18n.N_("Check for Updates"),

@@ -10,9 +10,9 @@
 #
 #       When the account runs out of usage in the middle of a turn, the
 #       session restarts by itself as the next account that hasn't also
-#       run out, and carries on with the task. The model stays what your
-#       settings say: only the account changes. With no such account the
-#       session is left as it is. Set CLAUDE_AS_AUTO_SWITCH=0 to turn
+#       run out, and carries on with the task. Only the account changes:
+#       the session stays on the model it was on. With no such account
+#       the session is left as it is. Set CLAUDE_AS_AUTO_SWITCH=0 to turn
 #       this off.
 #
 #   claude-as --add <account>
@@ -320,12 +320,15 @@ run_as() {
       read -r transcript
       # Set when the switch wasn't asked for: see `limit_hook`.
       read -r why || why=""
+      read -r model || model=""
     } <"$control"
 
+    # The functions below use `account` for their own ends.
+    previous="$account"
     share_transcript "$transcript" "$next"
-    share_project "$account" "$next" "$(pwd -P)"
+    share_project "$previous" "$next" "$(pwd -P)"
 
-    [ "$why" != limit ] || echo "claude-as: $account ran out of usage" >&2
+    [ "$why" != limit ] || echo "claude-as: $previous ran out of usage" >&2
     echo "claude-as: now using $next ($(account_email "$next"))" >&2
     account="$next"
     # Only the conversation carries over. Other arguments, such as a
@@ -335,7 +338,12 @@ run_as() {
       set -- --resume "$session"
       # A turn that the limit cut short is picked up again. What the user
       # asked is still in the conversation, so this only has to say go.
-      [ "$why" != limit ] || set -- "$@" "$limit_prompt"
+      # It stays on its model too, when that isn't the one the settings
+      # would give it anyway.
+      if [ "$why" = limit ]; then
+        [ -z "$model" ] || set -- "$@" --model "$model"
+        set -- "$@" "$limit_prompt"
+      fi
     else
       set --
     fi
@@ -853,10 +861,56 @@ limit_log() {
   fi
 }
 
+# Print the model a conversation was last on, unless the settings give a
+# new session that model anyway. Running out of usage must not change the
+# model, and a session can be on another one than the settings say: picked
+# for that session only, or given with `--model`. Prints nothing when the
+# settings already cover it, which also keeps a variant they name, such as
+# `[1m]`, that the conversation's file doesn't record.
+session_model() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$1" "$shared_dir/settings.json" <<'EOF' 2>/dev/null || true
+import json, re, sys
+
+transcript, settings = sys.argv[1:3]
+model = ""
+try:
+    with open(transcript) as f:
+        for line in f:
+            if '"assistant"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get("type") != "assistant" or entry.get("isSidechain"):
+                continue
+            name = (entry.get("message") or {}).get("model") or ""
+            # Claude Code's own notices are marked `<synthetic>`.
+            if name and not name.startswith("<"):
+                model = name
+except OSError:
+    pass
+if not re.fullmatch(r"[A-Za-z0-9._:\[\]-]+", model):
+    sys.exit(0)
+
+try:
+    with open(settings) as f:
+        saved = str(json.load(f).get("model") or "")
+except (OSError, ValueError):
+    saved = ""
+# The settings name a model in short, such as `opus` or `sonnet[1m]`.
+short = saved.lower().split("[")[0].strip()
+if short and short in model.lower():
+    sys.exit(0)
+print(model)
+EOF
+}
+
 # The Claude Code hook for a turn that an API error ended (StopFailure,
 # see hooks.json). If the error is that the account is out of usage, have
 # `run_as` restart the session as the next account that isn't, and tell it
-# to carry on. The model is not touched.
+# to carry on, on the model it was on.
 limit_hook() {
   hook_input="$(cat)"
   [ -n "${CLAUDE_AS_CONTROL:-}" ] || exit 0
@@ -881,9 +935,10 @@ limit_hook() {
     exit 0
   }
 
-  printf '%s\n%s\n%s\nlimit\n' \
-    "$target" "$(hook_field session_id)" "$(hook_field transcript_path)" >"$CLAUDE_AS_CONTROL"
-  limit_log "$current: out of usage, moving to $target ($message)"
+  model="$(session_model "$(hook_field transcript_path)")"
+  printf '%s\n%s\n%s\nlimit\n%s\n' \
+    "$target" "$(hook_field session_id)" "$(hook_field transcript_path)" "$model" >"$CLAUDE_AS_CONTROL"
+  limit_log "$current: out of usage, moving to $target${model:+ on $model} ($message)"
 
   # End the session once Claude Code is done with this hook. It saves the
   # conversation and restores the terminal on the way out.

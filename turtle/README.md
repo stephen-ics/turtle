@@ -415,9 +415,10 @@ current directory under another account.
 When a turn stops because the account hit a usage limit, a session started
 with `claude-as` restarts as the next logged in account, resumes the
 conversation and is told to carry on with the task. Only the account
-changes: the model is whatever your settings say, as after any switch, so
-running out of one model's allowance moves you to the same model on
-another account, not to another model.
+changes, never the model: running out of one model's allowance moves you
+to the same model on another account. A session that was on a model other
+than the one in your settings, picked for that session or given with
+`--model`, is restarted with that model named.
 
 An account that ran out is passed over for an hour when picking where to
 go (`CLAUDE_AS_LIMIT_BACKOFF`, in seconds), so two accounts that are both

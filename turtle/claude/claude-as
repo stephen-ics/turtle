@@ -35,6 +35,13 @@
 #       cloud session starts from that. A cloud session gets its code from
 #       the repository's remote, so push what it needs first.
 #
+#   claude-as <account> --cloud <task> [claude arguments...]
+#       Start a cloud session as <account>, as `claude --cloud` does, and
+#       then open its page: in the browser pane in Turtle, in your browser
+#       elsewhere. Claude Code only prints the page's address. Set
+#       CLAUDE_AS_CLOUD_OPEN to `browser` to always use your browser, or
+#       to `none` to open nothing.
+#
 # The account named `default` is the normal ~/.claude. Every other account
 # is a directory in $CLAUDE_ACCOUNTS_DIR, which defaults to
 # ~/.claude-accounts. An account has its own login. Its settings, plugins,
@@ -362,6 +369,77 @@ claude_once() {
   fi
 }
 
+# Start a cloud session as an account and open its page.
+#
+# Claude Code makes the session, prints where it is and exits: it does not
+# show the session in the terminal. It only makes one with a terminal to
+# write to, so its output is copied here through a terminal of its own
+# rather than a pipe, to read the address from.
+start_cloud() {
+  start_account="$1"
+  shift
+  [ -t 1 ] || die "starting a cloud session needs a terminal"
+  start_log="${TMPDIR:-/tmp}/claude-as-$$.cloud"
+
+  if command -v python3 >/dev/null 2>&1; then
+    start_status=0
+    if [ "$start_account" = default ]; then
+      env -u CLAUDE_CONFIG_DIR -u CLAUDE_AS_CONTROL \
+        python3 -c "$pty_copy" "$start_log" claude --cloud "$@" || start_status=$?
+    else
+      env -u CLAUDE_AS_CONTROL CLAUDE_CONFIG_DIR="$(config_dir "$start_account")" \
+        python3 -c "$pty_copy" "$start_log" claude --cloud "$@" || start_status=$?
+    fi
+  else
+    claude_once "$start_account" --cloud "$@"
+    return
+  fi
+
+  start_page="$(LC_ALL=C grep -a -o 'https://claude\.ai/code/session_[A-Za-z0-9]*' "$start_log" 2>/dev/null | head -n 1)"
+  rm -f "$start_log"
+  [ -n "$start_page" ] || return "$start_status"
+  open_cloud_page "$start_page" "$start_account"
+}
+
+# Runs a command in a terminal of its own, copying what it prints to this
+# terminal and to the file named first.
+pty_copy='
+import os, pty, sys
+seen = []
+def read(fd):
+    data = os.read(fd, 4096)
+    seen.append(data)
+    return data
+status = pty.spawn(sys.argv[2:], read)
+with open(sys.argv[1], "wb") as f:
+    f.write(b"".join(seen))
+sys.exit(os.waitstatus_to_exitcode(status))
+'
+
+# Show the page of a cloud session of an account.
+open_cloud_page() {
+  page_email="$(account_email "$2")"
+  case "${CLAUDE_AS_CLOUD_OPEN:-}" in
+    none) return 0 ;;
+    browser) ;;
+    *)
+      if [ -n "${TURTLE_EVENTS:-}" ] && command -v turtle-browser >/dev/null 2>&1 &&
+        turtle-browser open "$1" >/dev/null 2>&1; then
+        echo "claude-as: opened the session in the browser pane. If it asks you to sign in, use ${page_email:-the account that started it}." >&2
+        return 0
+      fi
+      ;;
+  esac
+  if command -v open >/dev/null 2>&1; then
+    open "$1" || return 0
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$1" >/dev/null 2>&1 || return 0
+  else
+    return 0
+  fi
+  echo "claude-as: opened the session in your browser. It belongs to ${page_email:-the account that started it}." >&2
+}
+
 # Print the id in a cloud session's id or address, or nothing.
 cloud_session_id() {
   printf '%s\n' "$1" | sed -n -E 's/.*((session|cse)_[A-Za-z0-9]+).*/\1/p' | head -n 1
@@ -515,7 +593,7 @@ to_cloud() {
   [ -n "$cloud_brief" ] || die "the brief came back empty"
 
   echo "claude-as: starting a cloud session as '$cloud_to' ($(account_email "$cloud_to"))" >&2
-  claude_once "$cloud_to" --cloud "$cloud_brief" "$@"
+  start_cloud "$cloud_to" "$cloud_brief" "$@"
 }
 
 add() {
@@ -660,6 +738,24 @@ case "$1" in
         target_account="$1"
         shift 2
         to_cloud "$target_account" "$@"
+        ;;
+      --cloud)
+        # With a task, this makes a session. With a session's id or
+        # address it attaches to one, which is Claude Code's to do.
+        case "${3:-}" in
+          "" | session_* | cse_* | https://claude.ai/code/*) cloud_task="" ;;
+          *) cloud_task=1 ;;
+        esac
+        # A task that happens to start like an id has a space in it.
+        case "${3:-}" in *" "*) cloud_task=1 ;; esac
+        if [ -n "$cloud_task" ]; then
+          target_account="$1"
+          shift 2
+          config_dir "$target_account" >/dev/null
+          start_cloud "$target_account" "$@"
+        else
+          run_as "$@"
+        fi
         ;;
       *) run_as "$@" ;;
     esac

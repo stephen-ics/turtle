@@ -472,6 +472,15 @@ keybind = chain=goto_split:next
 Computer use in Claude Code is macOS only and needs a Pro, Max or Ultra
 plan. Only one session can control the screen at a time.
 
+A cloud session does not run in the terminal. `claude --cloud` makes it,
+prints its address and exits, and attaching a terminal to one is not open
+to every account yet. So `claude-as <account> --cloud <task>`, which is
+what the form runs, opens the session's page afterwards: in the browser
+pane in Turtle, in your browser elsewhere. The pane keeps its own sign-in
+to claude.ai, and shows a session only while signed in as the account that
+started it. `CLAUDE_AS_CLOUD_OPEN=browser` always uses your browser, and
+`none` opens nothing.
+
 ## Building
 
 Turtle builds exactly like Ghostty. See [HACKING.md](../HACKING.md) for the

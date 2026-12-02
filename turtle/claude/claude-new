@@ -17,7 +17,8 @@ the Claude desktop app asks in its new session bar:
                   and the form shows what it has now.
     Chrome        whether the session gets the Claude in Chrome tools.
 
-A cloud session has only the first two, and a task to start from.
+A cloud session has only the first two, and a task to start from. It does
+not run in the terminal: `claude-as` makes it and opens its page.
 
 Enter starts the session with `claude-as`. Esc leaves without starting
 anything. In Turtle, bind it to a key that opens a split:
@@ -251,7 +252,8 @@ def draw_form(screen, form):
         y += 1
     if form.cloud:
         put(y, 2, "A cloud session works on the repository's remote, not on this folder's files.", curses.A_DIM)
-        y += 1
+        put(y + 1, 2, "It runs on claude.ai, not in this terminal: its page opens once it is made.", curses.A_DIM)
+        y += 2
     if form.message:
         put(y, 2, form.message, curses.A_BOLD)
         y += 1

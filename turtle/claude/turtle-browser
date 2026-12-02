@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+# Drive the browser pane of a Turtle terminal.
+#
+# Every terminal can have one browser tab, shown in a pane on the right of
+# its window. The user can use the tab like any browser, to sign in for
+# example, and a program in the terminal can read and operate it with the
+# commands below. Sign-ins are kept, so a site stays signed in next time.
+#
+#   turtle-browser open [<url>]
+#       Show the pane, and load <url> if given. A bare host name gets
+#       `https://`, and other text is searched for.
+#
+#   turtle-browser text [--max <n>] [--offset <n>]
+#       Print the text of the page.
+#
+#   turtle-browser elements [--limit <n>]
+#   turtle-browser find <text>
+#       List the page's controls (links, buttons, fields), each with a
+#       number: all of them, or those whose line has <text> in it.
+#
+#   turtle-browser click [--text] <number|name>
+#   turtle-browser type [--append] [--enter] <number|name|--focused> <text>
+#   turtle-browser select <number|name> <option>
+#   turtle-browser key <key> [<number|name>]
+#       Operate a control, named by its number in the last list or by its
+#       label. `--text` reads a label made of digits as a label. `type`
+#       replaces what is in the field unless told to `--append`, and
+#       `--enter` presses Enter after. Keys: enter, escape, tab, space,
+#       backspace, delete, up, down, left, right, home, end, pageup,
+#       pagedown, or one character.
+#
+#   turtle-browser scroll [down|up|top|bottom|<number>]
+#   turtle-browser wait [--timeout <seconds>] [<text>]
+#       Scroll the page, or wait until <text> is on it (or just wait).
+#
+#   turtle-browser screenshot [<file.png>]
+#       Save a picture of the page and print where it is.
+#
+#   turtle-browser eval <javascript>
+#       Run a script in the page and print its result. `-` reads the script
+#       from standard input.
+#
+#   turtle-browser back | forward | reload | status
+#   turtle-browser show | hide | close
+#       Move through the tab's history, say where it is, bring it to the
+#       front of the pane, hide the pane, or close the tab.
+#
+# Fields for passwords, one-time codes and card details can't be typed into
+# from here. Those are for the user to fill in, in the pane.
+#
+# A request is a file this writes next to the pipe named by TURTLE_EVENTS,
+# which Turtle sets in every terminal. Turtle is then told its name through
+# the terminal, and writes the answer beside it.
+
+import json
+import os
+import secrets
+import subprocess
+import sys
+import time
+
+
+def die(message, status=1):
+    print("turtle-browser: " + message, file=sys.stderr)
+    sys.exit(status)
+
+
+def usage():
+    with open(os.path.realpath(__file__)) as source:
+        for line in list(source)[1:]:
+            if not line.startswith("#"):
+                break
+            print(line[2:].rstrip("\n"), file=sys.stderr)
+    sys.exit(2)
+
+
+def parent_terminal():
+    """The terminal device of the nearest parent process that has one."""
+    pid = os.getpid()
+    while pid > 1:
+        try:
+            out = subprocess.run(
+                ["ps", "-o", "tty=,ppid=", "-p", str(pid)],
+                capture_output=True, text=True, check=True,
+            ).stdout.split()
+        except (subprocess.CalledProcessError, OSError):
+            return None
+        if len(out) != 2:
+            return None
+        tty, pid = out[0], int(out[1])
+        device = "/dev/" + tty
+        if tty not in ("?", "??", "-") and os.access(device, os.W_OK):
+            return device
+    return None
+
+
+def tell_terminal(name):
+    """Tell Turtle the name of a request, through the terminal this runs
+    in. Without one, as when Claude Code runs this, it goes to the terminal
+    of the nearest parent process that has one."""
+    data = "\033]777;notify;turtle-browser;%s\007" % name
+    if sys.stdout.isatty():
+        sys.stdout.write(data)
+        sys.stdout.flush()
+        return True
+    device = parent_terminal()
+    if device is None:
+        return False
+    with open(device, "w") as terminal:
+        terminal.write(data)
+    return True
+
+
+def ask(payload, timeout=30.0):
+    """Send a request to the browser pane and return (ok, text)."""
+    events = os.environ.get("TURTLE_EVENTS")
+    if not events:
+        die("this only works in the Turtle terminal (TURTLE_EVENTS is not set)")
+
+    directory = events + ".browser"
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    base = os.path.join(directory, "%d-%s" % (os.getpid(), secrets.token_hex(6)))
+    request, answer = base + ".req", base + ".res"
+
+    try:
+        fd = os.open(request, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as out:
+            json.dump(payload, out)
+
+        if not tell_terminal(os.path.basename(base)):
+            die("found no terminal to reach Turtle through")
+
+        deadline = time.monotonic() + timeout
+        while not os.path.exists(answer):
+            if time.monotonic() > deadline:
+                die(
+                    "Turtle didn't answer within %d seconds. The page may be busy or "
+                    "showing a dialog in the pane, or this Turtle has no browser." % timeout
+                )
+            time.sleep(0.02)
+
+        with open(answer) as source:
+            result = json.load(source)
+        return bool(result.get("ok")), str(result.get("text", ""))
+    finally:
+        for path in (request, answer):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def options(args, flags=(), values=()):
+    """Split arguments into the flags that were given, the values of the
+    options that take one, and the rest."""
+    given, taken, rest = set(), {}, []
+    args = list(args)
+    while args:
+        arg = args.pop(0)
+        if arg == "--":
+            rest.extend(args)
+            break
+        if arg in flags:
+            given.add(arg)
+        elif arg in values:
+            if not args:
+                usage()
+            taken[arg] = args.pop(0)
+        else:
+            rest.append(arg)
+    return given, taken, rest
+
+
+def number(text):
+    try:
+        return int(text)
+    except ValueError:
+        usage()
+
+
+def build(command, args):
+    """The request for a command line, and how long to wait for it."""
+    if command == "open":
+        if len(args) > 1:
+            usage()
+        return {"cmd": "open", "url": args[0] if args else ""}, 40.0
+
+    if command in ("back", "forward", "reload", "status", "show", "hide", "close"):
+        if args:
+            usage()
+        return {"cmd": command}, 30.0
+
+    if command == "text":
+        _, taken, rest = options(args, values=("--max", "--offset"))
+        if rest:
+            usage()
+        payload = {"cmd": "text"}
+        if "--max" in taken:
+            payload["max"] = max(1, number(taken["--max"]))
+        if "--offset" in taken:
+            payload["offset"] = max(0, number(taken["--offset"]))
+        return payload, 30.0
+
+    if command in ("elements", "find"):
+        _, taken, rest = options(args, values=("--limit",))
+        payload = {"cmd": "elements"}
+        if command == "find":
+            if not rest:
+                usage()
+            payload["filter"] = " ".join(rest)
+        elif rest:
+            usage()
+        if "--limit" in taken:
+            payload["limit"] = max(1, number(taken["--limit"]))
+        return payload, 30.0
+
+    if command == "click":
+        given, _, rest = options(args, flags=("--text",))
+        if len(rest) != 1:
+            usage()
+        return {"cmd": "click", "target": rest[0], "by_text": "--text" in given}, 45.0
+
+    if command == "type":
+        given, _, rest = options(args, flags=("--text", "--append", "--enter", "--focused"))
+        focused = "--focused" in given
+        if len(rest) != (1 if focused else 2):
+            usage()
+        return {
+            "cmd": "type",
+            "target": "" if focused else rest[0],
+            "text": rest[-1],
+            "by_text": "--text" in given,
+            "append": "--append" in given,
+            "enter": "--enter" in given,
+        }, 45.0
+
+    if command == "select":
+        given, _, rest = options(args, flags=("--text",))
+        if len(rest) != 2:
+            usage()
+        return {
+            "cmd": "select", "target": rest[0], "option": rest[1],
+            "by_text": "--text" in given,
+        }, 45.0
+
+    if command == "key":
+        given, _, rest = options(args, flags=("--text",))
+        if len(rest) not in (1, 2):
+            usage()
+        return {
+            "cmd": "key", "key": rest[0],
+            "target": rest[1] if len(rest) == 2 else "",
+            "by_text": "--text" in given,
+        }, 45.0
+
+    if command == "scroll":
+        if len(args) > 1:
+            usage()
+        return {"cmd": "scroll", "to": args[0] if args else "down"}, 30.0
+
+    if command == "wait":
+        _, taken, rest = options(args, values=("--timeout",))
+        seconds = 15.0
+        if "--timeout" in taken:
+            try:
+                seconds = max(0.1, min(120.0, float(taken["--timeout"])))
+            except ValueError:
+                usage()
+        return {"cmd": "wait", "text": " ".join(rest), "timeout": seconds}, seconds + 15.0
+
+    if command == "screenshot":
+        if len(args) > 1:
+            usage()
+        payload = {"cmd": "screenshot"}
+        if args:
+            payload["path"] = os.path.abspath(args[0])
+        return payload, 30.0
+
+    if command == "eval":
+        if not args:
+            usage()
+        script = sys.stdin.read() if args == ["-"] else " ".join(args)
+        return {"cmd": "eval", "js": script}, 60.0
+
+    usage()
+
+
+def main(args):
+    if not args or args[0] in ("-h", "--help", "help"):
+        usage()
+    payload, timeout = build(args[0], args[1:])
+    ok, text = ask(payload, timeout)
+    if ok:
+        print(text)
+    else:
+        die(text)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

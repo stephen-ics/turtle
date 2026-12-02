@@ -740,6 +740,12 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = i18n.N_("Toggle the background opacity of a window that started transparent."),
         }},
 
+        .toggle_browser => comptime &.{.{
+            .action = .toggle_browser,
+            .title = i18n.N_("Toggle Browser"),
+            .description = i18n.N_("Show or hide the browser pane beside the terminals."),
+        }},
+
         .check_for_updates => comptime &.{.{
             .action = .check_for_updates,
             .title = i18n.N_("Check for Updates"),

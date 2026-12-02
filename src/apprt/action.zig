@@ -903,6 +903,11 @@ pub const ShowMedia = struct {
         /// of zero means the placeholder is no longer on screen.
         frame,
 
+        /// Not a file to show: `path` names a request to the browser
+        /// pane, which the app reads from `<path>.req` and answers in
+        /// `<path>.res`. An empty path shows or hides the pane.
+        browser,
+
         test "ghostty.h ShowMedia.Mode" {
             try lib.checkGhosttyHEnum(Mode, "GHOSTTY_SHOW_MEDIA_");
         }

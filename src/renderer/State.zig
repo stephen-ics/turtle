@@ -168,6 +168,13 @@ pub const Media = struct {
     /// placeholder is on screen. See `Widget`.
     pub const widget_frame_notification_title = "turtle-widget-frame";
 
+    /// The title a program uses to ask the app's browser pane for
+    /// something. The body is the name of a request, which may only have
+    /// letters, digits and `-` in it. The request itself is a file the
+    /// program wrote next to the surface's events pipe, so only a program
+    /// on this machine can make one. See `Surface.browserRequest`.
+    pub const browser_notification_title = "turtle-browser";
+
     pub const capacity = 64;
 
     /// Thumbnails use the image ids from here to here plus `capacity`.

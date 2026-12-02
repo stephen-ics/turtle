@@ -1647,6 +1647,10 @@ extension Ghostty {
                         surfaceView.showPanelWidget(path: path)
                     case GHOSTTY_SHOW_MEDIA_FRAME:
                         surfaceView.setWidgetFrame(path)
+                    case GHOSTTY_SHOW_MEDIA_BROWSER:
+                        Task { @MainActor in
+                            Ghostty.BrowserStore.shared.request(path: path, from: surfaceView)
+                        }
                     default:
                         surfaceView.showMedia(path: path)
                     }

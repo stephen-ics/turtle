@@ -98,6 +98,12 @@ extension Ghostty {
         deinit {
             NotificationCenter.default
                 .removeObserver(self)
+
+            // Turtle: a terminal's browser tab goes with it.
+            let id = self.id
+            Task { @MainActor in
+                BrowserStore.shared.remove(surfaceID: id)
+            }
         }
 
         @objc private func ghosttyDidChangeReadonly(_ notification: Foundation.Notification) {

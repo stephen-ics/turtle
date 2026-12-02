@@ -183,9 +183,56 @@ it, open it in your browser, and close it.
 
 Widgets are in the macOS app only.
 
+### A browser pane
+
+A window has a browser pane on its right side, which stays out of the way
+until something is opened in it. Every terminal can have one tab there. You
+use the tab like any browser, and a program in the terminal can read and
+operate the same tab, so a page you signed in to is one it can work with.
+
+```sh
+turtle-browser open github.com/notifications   # show the pane, load a page
+turtle-browser text                            # print the page's text
+turtle-browser elements                        # list its links, buttons, fields
+turtle-browser click "Mark all as read"        # by label, or by number
+turtle-browser type 4 "release notes" --enter
+turtle-browser screenshot page.png
+```
+
+`turtle-browser` with no arguments lists the rest: `find`, `select`, `key`,
+`scroll`, `wait`, `eval`, `back`, `forward`, `reload`, `status`, `show`,
+`hide` and `close`.
+
+The pane keeps its cookies between runs, apart from your other browsers, so
+you sign in to a site there once. The `toggle_browser` keybind action shows
+and hides the pane, and gives the focused terminal an empty tab to type an
+address into if it has none:
+
+```
+keybind = cmd+shift+b=toggle_browser
+```
+
+With tabs from more than one terminal of a window, a strip above the
+address picks between them. The pane's left edge drags to resize it. A file
+a page downloads goes to your Downloads folder.
+
+A program can't type into a field for a password, a one-time code or card
+details: `turtle-browser` refuses, and lists such a field without its
+content. Those are yours to fill in. A script run with `eval` is not held to
+that, so only let programs you trust drive the pane.
+
+How a request gets there: `turtle-browser` writes it as a file next to the
+pipe named by `TURTLE_EVENTS`, sends Turtle the file's name in a
+notification titled `turtle-browser`, and reads the answer from a file
+beside it. Only the name goes through the terminal, so text printed by a
+remote host can't make a request.
+
+Passkeys and the system password manager's autofill don't work in the pane.
+It is in the macOS app only.
+
 ## Claude Code
 
-The `claude/` directory has four helpers and the files they need. Put the
+The `claude/` directory has five helpers and the files they need. Put the
 directory on your `PATH`, or symlink the scripts into a directory that is.
 
 ### Status colors for Claude Code
@@ -248,6 +295,15 @@ your next message. Symlink the directory into `~/.claude/skills/`.
 
 `turtle-show page.html` at a shell prompt prints the placeholder itself,
 and `turtle-show --panel page.html` uses the side panel.
+
+### The browser from Claude
+
+`claude/skills/turtle-browser` is a skill that teaches Claude to use the
+browser pane: open a site, read it, click and type, and take a picture of
+it. When a page asks for a password or a code, Claude asks you to enter it
+in the pane and carries on when you say you are done. Symlink the directory
+into `~/.claude/skills/`, and `turtle-browser` into a directory on your
+`PATH`.
 
 ### A key that opens Claude Code
 

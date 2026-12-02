@@ -895,7 +895,21 @@ pub fn deinit(self: *Surface) void {
 
     // Turtle: remove our events pipe
     if (self.events_path) |path| {
-        if (comptime builtin.target.os.tag != .windows) _ = std.c.unlink(path);
+        if (comptime builtin.target.os.tag != .windows) {
+            _ = std.c.unlink(path);
+
+            // And the directory browser requests were written to, which
+            // is empty unless a program is in the middle of one.
+            if (std.fmt.allocPrintSentinel(
+                self.alloc,
+                "{s}.browser",
+                .{path},
+                0,
+            )) |dir| {
+                defer self.alloc.free(dir);
+                _ = std.c.rmdir(dir);
+            } else |_| {}
+        }
         self.alloc.free(path);
     }
 
@@ -1187,6 +1201,11 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
                     .frame
                 else
                     null;
+            if (std.mem.eql(u8, media_title, rendererpkg.State.Media.browser_notification_title)) {
+                try self.browserRequest(std.mem.sliceTo(&notification.body, 0));
+                return;
+            }
+
             if (media_mode) |mode| {
                 _ = try self.rt_app.performAction(
                     .{ .surface = self },
@@ -4985,6 +5004,40 @@ fn createEventsPipe(self: *Surface) ?[:0]const u8 {
     return path;
 }
 
+/// Turtle: pass a request for the browser pane on to the app.
+///
+/// A program asks by writing the request to a file named `<name>.req` in
+/// the directory `<events pipe path>.browser`, and then sending `name` in
+/// a notification. The app answers in `<name>.res` beside it. All that
+/// travels through the terminal is the name, so what a remote host prints
+/// can't make a request of its own: it would have to put a file in that
+/// directory first.
+fn browserRequest(self: *Surface, name: []const u8) !void {
+    const events_path = self.events_path orelse return;
+    if (name.len == 0 or name.len > 48) return;
+    for (name) |c| switch (c) {
+        'a'...'z', 'A'...'Z', '0'...'9', '-' => {},
+        else => {
+            log.warn("ignoring browser request with a bad name", .{});
+            return;
+        },
+    };
+
+    const path = try std.fmt.allocPrintSentinel(
+        self.alloc,
+        "{s}.browser/{s}",
+        .{ events_path, name },
+        0,
+    );
+    defer self.alloc.free(path);
+
+    _ = try self.rt_app.performAction(
+        .{ .surface = self },
+        .show_media,
+        .{ .path = path, .mode = .browser },
+    );
+}
+
 /// Turtle: tell the program in this surface that the user chose an item
 /// from the menu of its label, by writing the line `label-menu <value>` to
 /// the events pipe.
@@ -5990,6 +6043,13 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             .{ .surface = self },
             .toggle_command_palette,
             {},
+        ),
+
+        // Turtle: an empty browser request shows or hides the pane.
+        .toggle_browser => return try self.rt_app.performAction(
+            .{ .surface = self },
+            .show_media,
+            .{ .path = "", .mode = .browser },
         ),
 
         .toggle_background_opacity => return try self.rt_app.performAction(

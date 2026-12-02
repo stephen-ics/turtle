@@ -18,6 +18,23 @@
 #       Resume under <to> a conversation started in this directory under
 #       <from>. Without a session id, the most recent one is used.
 #
+#   claude-as <account> --from-cloud <session> [--owner <account>] [--to-cloud]
+#       Bring a cloud session here and continue it as <account>. <session>
+#       is its id (session_...) or its claude.ai/code address. A cloud
+#       session can only be opened by the account that started it, so it
+#       is fetched as that account: the one named by --owner, or else each
+#       account is tried. Fetching uses none of the owner's usage, so it
+#       works when the owner has run out. With --to-cloud the conversation
+#       then goes on in a new cloud session of <account> instead of here.
+#
+#   claude-as <account> --to-cloud [session-id]
+#       Start a cloud session as <account> that carries on from a
+#       conversation in this directory, the most recent one unless a
+#       session id is given. Claude Code can't send a conversation's
+#       history up to the cloud, so <account> writes a brief of it and the
+#       cloud session starts from that. A cloud session gets its code from
+#       the repository's remote, so push what it needs first.
+#
 # The account named `default` is the normal ~/.claude. Every other account
 # is a directory in $CLAUDE_ACCOUNTS_DIR, which defaults to
 # ~/.claude-accounts. An account has its own login. Its settings, plugins,
@@ -333,6 +350,174 @@ handoff() {
   run_as "$to" --resume "$session"
 }
 
+# Run claude once as an account, outside the loop of `run_as` and without
+# the hooks that go with an interactive session.
+claude_once() {
+  once_account="$1"
+  shift
+  if [ "$once_account" = default ]; then
+    env -u CLAUDE_CONFIG_DIR -u CLAUDE_AS_CONTROL claude "$@"
+  else
+    env -u CLAUDE_AS_CONTROL CLAUDE_CONFIG_DIR="$(config_dir "$once_account")" claude "$@"
+  fi
+}
+
+# Print the id in a cloud session's id or address, or nothing.
+cloud_session_id() {
+  printf '%s\n' "$1" | sed -n -E 's/.*((session|cse)_[A-Za-z0-9]+).*/\1/p' | head -n 1
+}
+
+# Bring a cloud session to this computer as a conversation any account can
+# resume, and print the conversation's id.
+#
+# `claude --teleport` does this, but only writes the conversation down once
+# something is sent in it. A command that Claude Code answers itself is
+# enough, so nothing goes to the model and it works for an account that is
+# out of usage. The conversation gets an id chosen here, which says where
+# its file will be.
+fetch_cloud() {
+  cloud_session="$1"
+  cloud_owner="$2"
+  cloud_id="$(uuidgen | tr 'A-Z' 'a-z')"
+  cloud_file="$(project_dir "$(config_dir "$cloud_owner")")/$cloud_id.jsonl"
+  cloud_log="${TMPDIR:-/tmp}/claude-as-$$.fetch"
+
+  cloud_status=0
+  claude_once "$cloud_owner" --teleport "$cloud_session" --session-id "$cloud_id" \
+    --settings '{"disableAllHooks":true}' -p '/cost' \
+    </dev/null >/dev/null 2>"$cloud_log" || cloud_status=$?
+
+  if [ -f "$cloud_file" ]; then
+    rm -f "$cloud_log"
+    printf '%s\n' "$cloud_id"
+    return 0
+  fi
+
+  # Not this account's session: the caller may try another account.
+  if grep -qi 'not found' "$cloud_log"; then
+    rm -f "$cloud_log"
+    return 2
+  fi
+  [ ! -s "$cloud_log" ] || cat "$cloud_log" >&2
+  rm -f "$cloud_log"
+  echo "claude-as: couldn't fetch $cloud_session as '$cloud_owner' (claude exited with $cloud_status)" >&2
+  return 1
+}
+
+from_cloud() {
+  cloud_to="$1"
+  shift
+  [ $# -ge 1 ] || usage
+  cloud_session="$(cloud_session_id "$1")"
+  [ -n "$cloud_session" ] || die "not a cloud session id or address: $1"
+  shift
+
+  cloud_owners=""
+  cloud_onward=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --owner)
+        [ $# -ge 2 ] || usage
+        config_dir "$2" >/dev/null
+        cloud_owners="$2"
+        shift 2
+        ;;
+      --to-cloud)
+        cloud_onward=1
+        shift
+        ;;
+      *) break ;;
+    esac
+  done
+  config_dir "$cloud_to" >/dev/null
+  [ -n "$(account_email "$cloud_to")" ] ||
+    die "account '$cloud_to' is not logged in. Log in with: claude-as --add $cloud_to"
+
+  # Without an owner, try the accounts other than the one being moved to
+  # first: a session that account can open needs no moving.
+  if [ -z "$cloud_owners" ]; then
+    for name in $(accounts); do
+      [ -n "$(account_email "$name")" ] || continue
+      [ "$name" = "$cloud_to" ] || cloud_owners="${cloud_owners:+$cloud_owners }$name"
+    done
+    cloud_owners="${cloud_owners:+$cloud_owners }$cloud_to"
+  fi
+
+  cloud_found=""
+  for name in $cloud_owners; do
+    echo "claude-as: fetching $cloud_session as '$name'" >&2
+    fetch_status=0
+    cloud_found="$(fetch_cloud "$cloud_session" "$name")" || fetch_status=$?
+    if [ "$fetch_status" -eq 0 ]; then
+      cloud_owner="$name"
+      break
+    fi
+    cloud_found=""
+    [ "$fetch_status" -eq 2 ] || exit 1
+  done
+  [ -n "$cloud_found" ] ||
+    die "no account can open $cloud_session (tried: $cloud_owners)"
+
+  prepare_account "$cloud_to"
+  share_transcript "$(project_dir "$(config_dir "$cloud_owner")")/$cloud_found.jsonl" "$cloud_to"
+  share_project "$cloud_owner" "$cloud_to" "$(pwd -P)"
+
+  if [ -n "$cloud_onward" ]; then
+    to_cloud "$cloud_to" "$cloud_found" "$@"
+    return
+  fi
+
+  echo "claude-as: continuing it as '$cloud_to' ($(account_email "$cloud_to"))" >&2
+  run_as "$cloud_to" --resume "$cloud_found" "$@"
+}
+
+# What the account is asked for to get the brief a cloud session starts
+# from. See `to_cloud`.
+brief_request='This conversation is about to continue in a new cloud session, which starts with none of this history and none of the files on this computer except the git repository. Write the message that session starts from, addressed to the agent taking over: the goal, what has been done and decided, the state of the code (the branch, what is committed and pushed, what is not), what is left to do in order, and the instructions from the user that still stand. Leave out account details, email addresses and notes about the tools on this computer. Plain text, no preamble, at most 500 words.'
+
+to_cloud() {
+  cloud_to="$1"
+  shift
+  cloud_local=""
+  case "${1:-}" in
+    "" | -*) ;;
+    *)
+      cloud_local="$1"
+      shift
+      ;;
+  esac
+  config_dir "$cloud_to" >/dev/null
+  [ -t 1 ] || die "starting a cloud session needs a terminal"
+
+  cloud_dir="$(project_dir "$(config_dir "$cloud_to")")"
+  if [ -z "$cloud_local" ]; then
+    newest="$(ls -t "$cloud_dir"/*.jsonl 2>/dev/null | head -n 1)"
+    [ -n "$newest" ] || die "there is no conversation for this directory to carry on from"
+    cloud_local="$(basename "$newest" .jsonl)"
+  fi
+  [ -f "$cloud_dir/$cloud_local.jsonl" ] ||
+    die "no conversation $cloud_local for this directory under account '$cloud_to'"
+
+  # The cloud session works on a copy of the repository made from its
+  # remote, so say what it won't have.
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    [ -z "$(git status --porcelain 2>/dev/null | head -n 1)" ] ||
+      echo "claude-as: uncommitted changes here won't be in the cloud session" >&2
+    [ -z "$(git log --oneline '@{upstream}..' 2>/dev/null | head -n 1)" ] ||
+      echo "claude-as: commits that aren't pushed won't be in the cloud session" >&2
+  fi
+
+  echo "claude-as: writing a brief of $cloud_local as '$cloud_to'" >&2
+  cloud_brief="$(claude_once "$cloud_to" -p --resume "$cloud_local" --fork-session \
+    --no-session-persistence --settings '{"disableAllHooks":true}' \
+    "$brief_request" </dev/null)" ||
+    die "couldn't write the brief (is '$cloud_to' out of usage?)"
+  [ -n "$cloud_brief" ] || die "the brief came back empty"
+
+  echo "claude-as: starting a cloud session as '$cloud_to' ($(account_email "$cloud_to"))" >&2
+  claude_once "$cloud_to" --cloud "$cloud_brief" "$@"
+}
+
 add() {
   [ $# -eq 1 ] || usage
   [ "$1" != default ] || die "the default account is the normal ~/.claude; log in to it with: claude auth login"
@@ -464,5 +649,19 @@ case "$1" in
   --session-hook) session_hook ;;
   --switch-hook) switch_hook ;;
   -*) usage ;;
-  *) run_as "$@" ;;
+  *)
+    case "${2:-}" in
+      --from-cloud)
+        target_account="$1"
+        shift 2
+        from_cloud "$target_account" "$@"
+        ;;
+      --to-cloud)
+        target_account="$1"
+        shift 2
+        to_cloud "$target_account" "$@"
+        ;;
+      *) run_as "$@" ;;
+    esac
+    ;;
 esac

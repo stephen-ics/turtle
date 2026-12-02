@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""Start a Claude Code session from a short form.
+
+    claude-new [folder]
+
+Shows a form in the terminal to choose, before the session starts, what
+the Claude desktop app asks in its new session bar:
+
+    Folder        where the session works. The list is the folders Claude
+                  Code has been used in, the most recent first. Type to
+                  search it, or type a path.
+    Account       which `claude-as` account runs it.
+    Runs on       this computer, or a cloud session.
+    Conversation  a new one, or the most recent one in the folder.
+    Computer use  whether Claude may see the screen and work in the apps
+                  on it. Claude Code keeps this per folder and account,
+                  and the form shows what it has now.
+    Chrome        whether the session gets the Claude in Chrome tools.
+
+A cloud session has only the first two, and a task to start from.
+
+Enter starts the session with `claude-as`. Esc leaves without starting
+anything. In Turtle, bind it to a key that opens a split:
+
+    keybind = cmd+alt+backslash=next_surface_input:claude-new\\n
+    keybind = chain=new_split:auto
+"""
+
+import curses
+import json
+import locale
+import os
+import shutil
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+ACCOUNTS_DIR = os.environ.get("CLAUDE_ACCOUNTS_DIR", os.path.join(HOME, ".claude-accounts"))
+COMPUTER_USE = "computer-use"
+MAX_FOLDERS = 200
+TEMPORARY = ("/private/tmp/", "/private/var/folders/", "/tmp/", "/var/folders/")
+
+
+def config_file(account):
+    if account == "default":
+        return os.path.join(HOME, ".claude.json")
+    return os.path.join(ACCOUNTS_DIR, account, ".claude.json")
+
+
+def read_config(account):
+    try:
+        with open(config_file(account)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def accounts():
+    """The logged in accounts as (name, email), the default one first."""
+    names = ["default"]
+    try:
+        names += sorted(
+            name for name in os.listdir(ACCOUNTS_DIR)
+            if os.path.isdir(os.path.join(ACCOUNTS_DIR, name))
+        )
+    except OSError:
+        pass
+    found = []
+    for name in names:
+        email = (read_config(name).get("oauthAccount") or {}).get("emailAddress")
+        if email:
+            found.append((name, email))
+    return found or [("default", "")]
+
+
+def transcripts_dir(folder):
+    """Where Claude Code keeps the conversations of a folder."""
+    name = "".join(c if c.isascii() and c.isalnum() else "-" for c in folder)
+    return os.path.join(HOME, ".claude", "projects", name)
+
+
+def recent_folders(first):
+    """Folders Claude Code has been used in, the most recent first."""
+    seen = {}
+    for name, _ in accounts():
+        for folder in read_config(name).get("projects", {}):
+            if folder in seen or not os.path.isdir(folder):
+                continue
+            # Scratch folders that agents and tests worked in.
+            if os.path.realpath(folder).startswith(TEMPORARY):
+                continue
+            if "/.claude/worktrees/" in folder or "/.claude-worktrees/" in folder:
+                continue
+            try:
+                seen[folder] = os.path.getmtime(transcripts_dir(folder))
+            except OSError:
+                seen[folder] = 0
+    ordered = sorted(seen, key=lambda folder: seen[folder], reverse=True)
+    ordered = [folder for folder in ordered if folder != first]
+    return [first] + ordered[:MAX_FOLDERS]
+
+
+def short(path):
+    if path == HOME:
+        return "~"
+    if path.startswith(HOME + os.sep):
+        return "~" + path[len(HOME):]
+    return path
+
+
+def computer_use_on(account, folder):
+    """Whether computer use is on for a folder. Claude Code keeps it with
+    the folder the session started in, so a folder inside one it is on for
+    doesn't count."""
+    project = read_config(account).get("projects", {}).get(folder, {})
+    return COMPUTER_USE in (project.get("enabledMcpServers") or [])
+
+
+def chrome_default(account):
+    return bool(read_config(account).get("claudeInChromeDefaultEnabled"))
+
+
+class Form:
+    def __init__(self, folder):
+        self.accounts = accounts()
+        self.folders = recent_folders(folder)
+        self.folder = folder
+        self.account = 0
+        current = os.environ.get("CLAUDE_AS_ACCOUNT")
+        for index, (name, _) in enumerate(self.accounts):
+            if name == current:
+                self.account = index
+        self.cloud = False
+        self.resume = False
+        self.task = ""
+        self.row = 0
+        self.message = ""
+        self.load_state()
+
+    @property
+    def account_name(self):
+        return self.accounts[self.account][0]
+
+    def load_state(self):
+        """Read what Claude Code has now for the folder and account."""
+        self.computer_was = computer_use_on(self.account_name, self.folder)
+        self.computer = self.computer_was
+        self.chrome_was = chrome_default(self.account_name)
+        self.chrome = self.chrome_was
+
+    def rows(self):
+        if self.cloud:
+            return ["folder", "account", "where", "task"]
+        return ["folder", "account", "where", "resume", "computer", "chrome"]
+
+    def has_conversation(self):
+        try:
+            return any(
+                name.endswith(".jsonl") for name in os.listdir(transcripts_dir(self.folder))
+            )
+        except OSError:
+            return False
+
+    def command(self):
+        """The arguments to run, or None with `message` set."""
+        base = ["claude-as", self.account_name]
+        if self.cloud:
+            if not self.task.strip():
+                self.message = "A cloud session needs a task to start from."
+                self.row = self.rows().index("task")
+                return None
+            return base + ["--cloud", self.task.strip()]
+
+        args = base
+        if self.resume:
+            args.append("--continue")
+        if self.chrome != self.chrome_was:
+            args.append("--chrome" if self.chrome else "--no-chrome")
+        if self.computer != self.computer_was:
+            # Claude Code's own command for it, sent as the first thing in
+            # the session, so that it is Claude Code that changes it.
+            args.append("/mcp %s %s" % ("enable" if self.computer else "disable", COMPUTER_USE))
+        return args
+
+
+def choice(options, selected):
+    """Draw-ready pieces for a row of choices: (text, is_selected)."""
+    return [(text, index == selected) for index, text in enumerate(options)]
+
+
+def draw_form(screen, form):
+    screen.erase()
+    height, width = screen.getmaxyx()
+    label_width = 15
+
+    def put(y, x, text, attr=0):
+        if 0 <= y < height and x < width - 1:
+            try:
+                screen.addnstr(y, x, text, width - 1 - x, attr)
+            except curses.error:
+                pass
+
+    put(1, 2, "New Claude session", curses.A_BOLD)
+
+    name, email = form.accounts[form.account]
+    rows = {
+        "folder": ("Folder", [(short(form.folder), True)]),
+        "account": ("Account", [("%s  %s" % (name, email) if email else name, True)]),
+        "where": ("Runs on", choice(["This computer", "Cloud"], 1 if form.cloud else 0)),
+        "resume": ("Conversation", choice(["New", "Continue the last one"], 1 if form.resume else 0)),
+        "computer": ("Computer use", choice(["Off", "On"], 1 if form.computer else 0)),
+        "chrome": ("Chrome", choice(["Off", "On"], 1 if form.chrome else 0)),
+        "task": ("Task", [(form.task, True)]),
+    }
+    hints = {
+        "folder": "Enter or type to pick another folder",
+        "account": "←/→ to change" if len(form.accounts) > 1 else "the only account logged in",
+        "where": "←/→ to change",
+        "resume": "←/→ to change",
+        "computer": "←/→ to change · saved for this folder and account",
+        "chrome": "←/→ to change · for this session",
+        "task": "type what the cloud session should do",
+    }
+
+    y = 3
+    cursor = None
+    for index, key in enumerate(form.rows()):
+        label, pieces = rows[key]
+        focused = index == form.row
+        put(y, 2, ("› " if focused else "  ") + label, curses.A_BOLD if focused else 0)
+        x = 4 + label_width
+        for text, selected in pieces:
+            if len(pieces) == 1:
+                attr = curses.A_BOLD if focused else 0
+            elif selected:
+                attr = curses.A_REVERSE
+                text = " %s " % text
+            else:
+                attr = curses.A_DIM
+                text = " %s " % text
+            put(y, x, text, attr)
+            x += len(text) + 1
+        if key == "task" and focused:
+            cursor = (y, min(4 + label_width + len(form.task), width - 2))
+        if focused:
+            put(y + 1, 4 + label_width, hints[key], curses.A_DIM)
+        y += 2
+
+    if not form.cloud and form.resume and not form.has_conversation():
+        put(y, 2, "There is no conversation in this folder yet, so this starts a new one.", curses.A_DIM)
+        y += 1
+    if form.cloud:
+        put(y, 2, "A cloud session works on the repository's remote, not on this folder's files.", curses.A_DIM)
+        y += 1
+    if form.message:
+        put(y, 2, form.message, curses.A_BOLD)
+        y += 1
+
+    put(height - 2, 2, "↑/↓ move · Enter start · Esc cancel", curses.A_DIM)
+
+    if cursor:
+        curses.curs_set(1)
+        screen.move(*cursor)
+    else:
+        curses.curs_set(0)
+    screen.refresh()
+
+
+def matches(folders, text):
+    """The folders to offer for what was typed: a path that exists first,
+    then the known folders that have every typed word in them."""
+    found = []
+    typed = os.path.abspath(os.path.expanduser(text)) if text.startswith(("/", "~", ".")) else None
+    if typed:
+        if os.path.isdir(typed):
+            found.append(typed)
+        # And the folders the path so far could go on to.
+        parent, prefix = (typed, "") if text.endswith("/") else os.path.split(typed)
+        try:
+            for name in sorted(os.listdir(parent)):
+                path = os.path.join(parent, name)
+                if name.startswith(prefix) and not name.startswith(".") and os.path.isdir(path):
+                    if path not in found:
+                        found.append(path)
+        except OSError:
+            pass
+        return found
+
+    words = text.lower().split()
+    for folder in folders:
+        lowered = folder.lower()
+        if all(word in lowered for word in words):
+            found.append(folder)
+    return found
+
+
+def pick_folder(screen, form, first_key=None):
+    """Let the user choose a folder. Returns it, or None to keep the one
+    there was."""
+    text = ""
+    selected = 0
+    pending = first_key
+    while True:
+        found = matches(form.folders, text)
+        selected = max(0, min(selected, len(found) - 1))
+
+        screen.erase()
+        height, width = screen.getmaxyx()
+        try:
+            screen.addnstr(1, 2, "Folder", width - 3, curses.A_BOLD)
+            screen.addnstr(3, 2, "› " + text, width - 3)
+            visible = max(1, height - 8)
+            top = max(0, selected - visible + 1)
+            for offset, folder in enumerate(found[top:top + visible]):
+                index = top + offset
+                attr = curses.A_REVERSE if index == selected else 0
+                screen.addnstr(5 + offset, 2, " %s " % short(folder), width - 3, attr)
+            if not found:
+                screen.addnstr(5, 2, "No folder matches.", width - 3, curses.A_DIM)
+            screen.addnstr(
+                height - 2, 2,
+                "type to search or give a path · ↑/↓ move · Tab complete · Enter choose · Esc back",
+                width - 3, curses.A_DIM)
+            curses.curs_set(1)
+            screen.move(3, min(4 + len(text), width - 2))
+        except curses.error:
+            pass
+        screen.refresh()
+
+        key = pending if pending is not None else screen.get_wch()
+        pending = None
+        if key in ("\x1b",):
+            return None
+        if key in ("\n", "\r", curses.KEY_ENTER):
+            if found:
+                return found[selected]
+            continue
+        if key == curses.KEY_UP:
+            selected -= 1
+        elif key == curses.KEY_DOWN:
+            selected += 1
+        elif key == "\t":
+            if found:
+                text = short(found[selected]) + "/"
+                selected = 0
+        elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+            text = text[:-1]
+            selected = 0
+        elif key == "\x15":  # ctrl+u
+            text = ""
+            selected = 0
+        elif isinstance(key, str) and key.isprintable():
+            text += key
+            selected = 0
+
+
+def run_form(screen, form):
+    """Returns the command to run, or None if the user left."""
+    curses.use_default_colors()
+    screen.keypad(True)
+    while True:
+        draw_form(screen, form)
+        key = screen.get_wch()
+        form.message = ""
+        rows = form.rows()
+        current = rows[form.row]
+
+        if key == "\x1b":
+            return None
+        if key in (curses.KEY_UP, curses.KEY_BTAB):
+            form.row = (form.row - 1) % len(rows)
+            continue
+        if key in (curses.KEY_DOWN, "\t"):
+            form.row = (form.row + 1) % len(rows)
+            continue
+        if key == curses.KEY_RESIZE:
+            continue
+
+        if current == "task":
+            if key in ("\n", "\r", curses.KEY_ENTER):
+                command = form.command()
+                if command:
+                    return command
+            elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                form.task = form.task[:-1]
+            elif key == "\x15":
+                form.task = ""
+            elif isinstance(key, str) and key.isprintable():
+                form.task += key
+            continue
+
+        step = 0
+        if key == curses.KEY_LEFT:
+            step = -1
+        elif key in (curses.KEY_RIGHT, " "):
+            step = 1
+
+        if current == "folder":
+            typed = isinstance(key, str) and key.isprintable() and key not in (" ",)
+            if key in ("\n", "\r", curses.KEY_ENTER) or step or typed:
+                chosen = pick_folder(screen, form, key if typed and not step else None)
+                if chosen:
+                    form.folder = chosen
+                    form.load_state()
+            continue
+
+        if key in ("\n", "\r", curses.KEY_ENTER):
+            command = form.command()
+            if command:
+                return command
+            continue
+
+        if not step:
+            continue
+        if current == "account":
+            form.account = (form.account + step) % len(form.accounts)
+            form.load_state()
+        elif current == "where":
+            form.cloud = not form.cloud
+            form.row = form.rows().index("where")
+        elif current == "resume":
+            form.resume = not form.resume
+        elif current == "computer":
+            form.computer = not form.computer
+        elif current == "chrome":
+            form.chrome = not form.chrome
+
+
+def main(args):
+    if args and args[0] in ("-h", "--help"):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("claude-new: needs a terminal", file=sys.stderr)
+        return 2
+    if shutil.which("claude-as") is None:
+        print("claude-new: claude-as is not on the PATH", file=sys.stderr)
+        return 1
+
+    folder = os.path.abspath(os.path.expanduser(args[0])) if args else os.getcwd()
+    if not os.path.isdir(folder):
+        print("claude-new: not a folder: %s" % folder, file=sys.stderr)
+        return 1
+
+    locale.setlocale(locale.LC_ALL, "")
+    # Esc should act at once, not after curses waits for a sequence.
+    os.environ.setdefault("ESCDELAY", "25")
+    form = Form(folder)
+    try:
+        command = curses.wrapper(run_form, form)
+    except curses.error:
+        # A terminal whose description this machine doesn't have.
+        os.environ["TERM"] = "xterm-256color"
+        command = curses.wrapper(run_form, form)
+    except KeyboardInterrupt:
+        command = None
+    if not command:
+        return 0
+
+    os.chdir(form.folder)
+    shown = " ".join(command[:2] + [a if " " not in a else '"%s"' % a for a in command[2:]])
+    print("%s $ %s" % (short(form.folder), shown))
+    os.execvp(command[0], command)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

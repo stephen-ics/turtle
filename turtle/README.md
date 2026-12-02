@@ -403,13 +403,74 @@ What a switch does not carry over:
 - The prompt cache, which belongs to the account. The first turn afterwards
   reads the whole conversation again at full price.
 - Cloud sessions. They belong to the account that started them and can only
-  be opened by that account. To move one, pull it down first with
-  `claude-as work --teleport`, exit, then switch.
+  be opened by that account. See below for how to move one.
 
 A session started with plain `claude` cannot restart itself. `/switch` there
 prints the command to run instead. From outside a session,
 `claude-as --handoff work personal` resumes the latest conversation for the
 current directory under another account.
+
+### Moving a cloud session to another account
+
+A cloud session lives with the account that started it. Another account
+gets "Session not found" for it, and a share link only lets it read. So it
+is brought down to this computer first, as its owner, and carried on from
+there:
+
+```sh
+# Continue a cloud session in this terminal as the account `work`
+claude-as work --from-cloud session_01AbC...
+claude-as work --from-cloud https://claude.ai/code/session_01AbC...
+
+# Say whose session it is, instead of having each account tried
+claude-as work --from-cloud session_01AbC... --owner default
+
+# Carry it on in a new cloud session of `work` instead of here
+claude-as work --from-cloud session_01AbC... --to-cloud
+
+# Start a cloud session from a conversation on this computer
+claude-as work --to-cloud [session-id]
+```
+
+`--from-cloud` runs `claude --teleport` as the owner, so the same rules
+apply: in a repository, run it from a clean checkout of the session's
+repository with its branch pushed, and the branch is checked out. Fetching
+sends nothing to the model, so it works when the owner is out of usage. The
+whole history comes along, and the conversation is then an ordinary one
+that `/switch` can move again.
+
+Going up is different. Claude Code can pull a cloud session down but can't
+push a conversation's history up, so `--to-cloud` has the account write a
+brief of the conversation (one turn of its usage) and starts the cloud
+session from that. The cloud session knows what the brief says and no
+more. It gets its code from the repository's remote, so push what it needs.
+
+### Choosing how a session starts
+
+`claude-new` shows a form before a session starts, for what the Claude
+desktop app asks in its new session bar:
+
+| Row | What it sets |
+|---|---|
+| Folder | Where the session works. The list is the folders Claude Code has been used in, most recent first. Type to search it, or type a path. |
+| Account | Which `claude-as` account runs it. |
+| Runs on | This computer, or a cloud session, which then asks for a task. |
+| Conversation | A new one, or the most recent one in the folder. |
+| Computer use | Whether Claude may see the screen and work in the apps on it. Claude Code keeps this per folder and account. The form shows what it has now and, if you change it, sends `/mcp enable computer-use` or `/mcp disable computer-use` as the session's first input. |
+| Chrome | Whether the session gets the Claude in Chrome tools. |
+
+Arrows move and change, Enter starts the session with `claude-as`, Esc
+leaves. To have it on a key that opens a split:
+
+```
+keybind = cmd+alt+backslash=next_surface_input:claude-new\n
+keybind = chain=new_split:auto
+keybind = chain=layout_splits:grid
+keybind = chain=goto_split:next
+```
+
+Computer use in Claude Code is macOS only and needs a Pro, Max or Ultra
+plan. Only one session can control the screen at a time.
 
 ## Building
 

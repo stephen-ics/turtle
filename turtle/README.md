@@ -286,6 +286,25 @@ Accounts live in `~/.claude-accounts`, or `$CLAUDE_ACCOUNTS_DIR`. A new
 account starts with a copy of the default account's preferences and MCP
 servers, taken once when it is added.
 
+### Making `claude` mean `claude-as` in Turtle
+
+So that you don't have to remember to type `claude-as default`, put this
+in your `~/.zshrc`. Turtle sets `TURTLE_EVENTS` in every terminal it opens,
+so the function only exists there. A `claude` that Claude Code runs itself
+stays the plain command, and so does `command claude`.
+
+```sh
+if [[ -n "$TURTLE_EVENTS" ]]; then
+  claude() {
+    if [[ -n "$CLAUDECODE" ]]; then
+      command claude "$@"
+    else
+      claude-as default "$@"
+    fi
+  }
+fi
+```
+
 ### Switching account in the middle of a conversation
 
 In a session started with `claude-as`, `/switch` moves the conversation to

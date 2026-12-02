@@ -476,7 +476,7 @@ desktop app asks in its new session bar:
 |---|---|
 | Folder | Where the session works. The list is the folders Claude Code has been used in, most recent first. Type to search it, or type a path. |
 | Account | Which `claude-as` account runs it. |
-| Runs on | This computer, or a cloud session, which then asks for a task. |
+| Runs on | This computer; this computer with Remote Control, where the session is in the terminal and claude.ai and the phone app can open it too; or a cloud session, which then asks for a task. |
 | Conversation | A new one, or the most recent one in the folder. |
 | Computer use | Whether Claude may see the screen and work in the apps on it. Claude Code keeps this per folder and account. The form shows what it has now and, if you change it, sends `/mcp enable computer-use` or `/mcp disable computer-use` as the session's first input. |
 | Chrome | Whether the session gets the Claude in Chrome tools. |
@@ -496,7 +496,10 @@ plan. Only one session can control the screen at a time.
 
 A cloud session does not run in the terminal. `claude --cloud` makes it,
 prints its address and exits, and attaching a terminal to one is not open
-to every account yet. So `claude-as <account> --cloud <task>`, which is
+to every account yet: Claude Code says "Attaching to an existing cloud
+session is not enabled for your account". For a session that is in the
+terminal and on claude.ai both, choose Remote Control, which needs this
+computer to stay on. So `claude-as <account> --cloud <task>`, which is
 what the form runs, opens the session's page afterwards: in the browser
 pane in Turtle, in your browser elsewhere. The pane keeps its own sign-in
 to claude.ai, and shows a session only while signed in as the account that

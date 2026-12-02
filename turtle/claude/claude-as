@@ -445,6 +445,7 @@ start_cloud() {
   shift
   [ -t 1 ] || die "starting a cloud session needs a terminal"
   start_log="${TMPDIR:-/tmp}/claude-as-$$.cloud"
+  start_time="$(date +%s)"
 
   if command -v python3 >/dev/null 2>&1; then
     start_status=0
@@ -463,21 +464,79 @@ start_cloud() {
   start_page="$(LC_ALL=C grep -a -o 'https://claude\.ai/code/session_[A-Za-z0-9]*' "$start_log" 2>/dev/null | head -n 1)"
   rm -f "$start_log"
   [ -n "$start_page" ] || return "$start_status"
+  # If that took a while, the session was shown in the terminal and the
+  # user has just left it. Its page is for when it was not.
+  [ $(($(date +%s) - start_time)) -lt 60 ] || return "$start_status"
   open_cloud_page "$start_page" "$start_account"
+  return "$start_status"
 }
 
 # Runs a command in a terminal of its own, copying what it prints to this
-# terminal and to the file named first.
+# terminal and the start of it to the file named first. The inner terminal
+# has this one's size and follows it, and keys go through untouched, so a
+# full screen program works in it. Claude Code shows a cloud session in
+# the terminal for the accounts that have that, and may for more later.
 pty_copy='
-import os, pty, sys
-seen = []
-def read(fd):
-    data = os.read(fd, 4096)
-    seen.append(data)
-    return data
-status = pty.spawn(sys.argv[2:], read)
-with open(sys.argv[1], "wb") as f:
-    f.write(b"".join(seen))
+import fcntl, os, pty, select, signal, sys, termios, tty
+
+log, command = sys.argv[1], sys.argv[2:]
+
+def size():
+    try:
+        return fcntl.ioctl(1, termios.TIOCGWINSZ, bytes(8))
+    except OSError:
+        return None
+
+start = size()
+pid, master = pty.fork()
+if pid == 0:
+    if start:
+        try:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, start)
+        except OSError:
+            pass
+    os.execvp(command[0], command)
+
+def resize(*_):
+    now = size()
+    if now:
+        try:
+            fcntl.ioctl(master, termios.TIOCSWINSZ, now)
+        except OSError:
+            pass
+
+signal.signal(signal.SIGWINCH, resize)
+saved = None
+if os.isatty(0):
+    saved = termios.tcgetattr(0)
+    tty.setraw(0)
+seen = bytearray()
+sources = [master, 0]
+try:
+    while True:
+        ready, _, _ = select.select(sources, [], [])
+        if master in ready:
+            try:
+                data = os.read(master, 65536)
+            except OSError:
+                data = b""
+            if not data:
+                break
+            os.write(1, data)
+            if len(seen) < 262144:
+                seen += data
+        if 0 in ready:
+            data = os.read(0, 4096)
+            if data:
+                os.write(master, data)
+            else:
+                sources.remove(0)
+finally:
+    if saved:
+        termios.tcsetattr(0, termios.TCSADRAIN, saved)
+_, status = os.waitpid(pid, 0)
+with open(log, "wb") as f:
+    f.write(bytes(seen))
 sys.exit(os.waitstatus_to_exitcode(status))
 '
 

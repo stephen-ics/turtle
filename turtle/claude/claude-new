@@ -10,7 +10,9 @@ the Claude desktop app asks in its new session bar:
                   Code has been used in, the most recent first. Type to
                   search it, or type a path.
     Account       which `claude-as` account runs it.
-    Runs on       this computer, or a cloud session.
+    Runs on       this computer, this computer with Remote Control (the
+                  session is here, and claude.ai and the phone app can
+                  open it too), or a cloud session.
     Conversation  a new one, or the most recent one in the folder.
     Computer use  whether Claude may see the screen and work in the apps
                   on it. Claude Code keeps this per folder and account,
@@ -39,6 +41,14 @@ HOME = os.path.expanduser("~")
 ACCOUNTS_DIR = os.environ.get("CLAUDE_ACCOUNTS_DIR", os.path.join(HOME, ".claude-accounts"))
 COMPUTER_USE = "computer-use"
 MAX_FOLDERS = 200
+
+# Where a session runs.
+HERE, REMOTE, CLOUD = 0, 1, 2
+WHERE_HINTS = [
+    "←/→ to change · in this terminal",
+    "←/→ to change · in this terminal, and claude.ai and the phone app can open it",
+    "←/→ to change · on claude.ai, not in this terminal",
+]
 TEMPORARY = ("/private/tmp/", "/private/var/folders/", "/tmp/", "/var/folders/")
 
 
@@ -131,12 +141,16 @@ class Form:
         for index, (name, _) in enumerate(self.accounts):
             if name == current:
                 self.account = index
-        self.cloud = False
+        self.where = HERE
         self.resume = False
         self.task = ""
         self.row = 0
         self.message = ""
         self.load_state()
+
+    @property
+    def cloud(self):
+        return self.where == CLOUD
 
     @property
     def account_name(self):
@@ -181,6 +195,9 @@ class Form:
             # Claude Code's own command for it, sent as the first thing in
             # the session, so that it is Claude Code that changes it.
             args.append("/mcp %s %s" % ("enable" if self.computer else "disable", COMPUTER_USE))
+        if self.where == REMOTE:
+            # Last, because it would take a word after it as a name.
+            args.append("--remote-control")
         return args
 
 
@@ -207,7 +224,7 @@ def draw_form(screen, form):
     rows = {
         "folder": ("Folder", [(short(form.folder), True)]),
         "account": ("Account", [("%s  %s" % (name, email) if email else name, True)]),
-        "where": ("Runs on", choice(["This computer", "Cloud"], 1 if form.cloud else 0)),
+        "where": ("Runs on", choice(["This computer", "Here + Remote Control", "Cloud"], form.where)),
         "resume": ("Conversation", choice(["New", "Continue the last one"], 1 if form.resume else 0)),
         "computer": ("Computer use", choice(["Off", "On"], 1 if form.computer else 0)),
         "chrome": ("Chrome", choice(["Off", "On"], 1 if form.chrome else 0)),
@@ -216,7 +233,7 @@ def draw_form(screen, form):
     hints = {
         "folder": "Enter or type to pick another folder",
         "account": "←/→ to change" if len(form.accounts) > 1 else "the only account logged in",
-        "where": "←/→ to change",
+        "where": WHERE_HINTS[form.where],
         "resume": "←/→ to change",
         "computer": "←/→ to change · saved for this folder and account",
         "chrome": "←/→ to change · for this session",
@@ -418,7 +435,7 @@ def run_form(screen, form):
             form.account = (form.account + step) % len(form.accounts)
             form.load_state()
         elif current == "where":
-            form.cloud = not form.cloud
+            form.where = (form.where + step) % 3
             form.row = form.rows().index("where")
         elif current == "resume":
             form.resume = not form.resume

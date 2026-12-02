@@ -410,6 +410,28 @@ prints the command to run instead. From outside a session,
 `claude-as --handoff work personal` resumes the latest conversation for the
 current directory under another account.
 
+### Switching by itself when an account runs out of usage
+
+When a turn stops because the account hit a usage limit, a session started
+with `claude-as` restarts as the next logged in account, resumes the
+conversation and is told to carry on with the task. Only the account
+changes: the model is whatever your settings say, as after any switch, so
+running out of one model's allowance moves you to the same model on
+another account, not to another model.
+
+An account that ran out is passed over for an hour when picking where to
+go (`CLAUDE_AS_LIMIT_BACKOFF`, in seconds), so two accounts that are both
+out don't hand the session back and forth: the second one finds nowhere to
+go and the session stays as Claude Code left it, waiting for the limit to
+reset. `CLAUDE_AS_AUTO_SWITCH=0` turns the whole thing off.
+
+It is the `StopFailure` hook from `hooks.json`, `claude-as --limit-hook`.
+Claude Code runs it for turns that a rate limit ended, and it acts only on
+messages that say a plan's limit was hit ("You've hit your ... limit"), not
+on a request that was turned away for a moment. Since the hook works
+unseen, it notes what it saw and did in `limit-hook.log` in the accounts
+directory.
+
 ### Moving a cloud session to another account
 
 A cloud session lives with the account that started it. Another account

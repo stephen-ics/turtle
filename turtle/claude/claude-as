@@ -8,6 +8,13 @@
 #       the conversation resumed, and `/switch <account>` picks one. In
 #       Turtle, so does picking an account from the label in the corner.
 #
+#       When the account runs out of usage in the middle of a turn, the
+#       session restarts by itself as the next account that hasn't also
+#       run out, and carries on with the task. The model stays what your
+#       settings say: only the account changes. With no such account the
+#       session is left as it is. Set CLAUDE_AS_AUTO_SWITCH=0 to turn
+#       this off.
+#
 #   claude-as --add <account>
 #       Set up <account> and log in to it without starting a session.
 #
@@ -124,6 +131,55 @@ next_account() {
     fi
   done
   [ -n "$first" ] && echo "$first"
+  return 0
+}
+
+# Where it is written down when each account was last seen to be out of
+# usage, as a file per account holding the time in seconds.
+limits_dir="$accounts_dir/.limited"
+
+# How long an account that ran out of usage is passed over when picking
+# one to switch to by itself. Nothing says when a limit ends, so this is a
+# guess on the short side: switching to an account that is still out only
+# costs one more restart, because it is then passed over in turn.
+limit_backoff="${CLAUDE_AS_LIMIT_BACKOFF:-3600}"
+
+mark_limited() {
+  mkdir -p "$limits_dir"
+  date +%s >"$limits_dir/$1"
+}
+
+# Whether an account ran out of usage recently enough to be passed over.
+limited() {
+  [ -r "$limits_dir/$1" ] || return 1
+  seen="$(cat "$limits_dir/$1" 2>/dev/null)"
+  case "$seen" in "" | *[!0-9]*) return 1 ;; esac
+  [ $(($(date +%s) - seen)) -lt "$limit_backoff" ]
+}
+
+# Print the logged in account to move to when the given one has run out
+# of usage: the next one, going round, that hasn't run out itself.
+# Prints nothing if there is none.
+next_usable_account() {
+  current="$1"
+  after=""
+  before=""
+  found=""
+  for name in $(accounts); do
+    if [ "$name" = "$current" ]; then
+      found=1
+    elif [ -n "$found" ]; then
+      after="$after $name"
+    else
+      before="$before $name"
+    fi
+  done
+  for name in $after $before; do
+    [ -n "$(account_email "$name")" ] || continue
+    limited "$name" && continue
+    echo "$name"
+    return 0
+  done
   return 0
 }
 
@@ -262,11 +318,14 @@ run_as() {
       read -r next
       read -r session
       read -r transcript
+      # Set when the switch wasn't asked for: see `limit_hook`.
+      read -r why || why=""
     } <"$control"
 
     share_transcript "$transcript" "$next"
     share_project "$account" "$next" "$(pwd -P)"
 
+    [ "$why" != limit ] || echo "claude-as: $account ran out of usage" >&2
     echo "claude-as: now using $next ($(account_email "$next"))" >&2
     account="$next"
     # Only the conversation carries over. Other arguments, such as a
@@ -274,11 +333,17 @@ run_as() {
     # said in has no conversation to resume, so the next one starts new.
     if grep -q '"type":"user"' "$transcript" 2>/dev/null; then
       set -- --resume "$session"
+      # A turn that the limit cut short is picked up again. What the user
+      # asked is still in the conversation, so this only has to say go.
+      [ "$why" != limit ] || set -- "$@" "$limit_prompt"
     else
       set --
     fi
   done
 }
+
+# What the next account is told after a switch that a usage limit caused.
+limit_prompt="Continue from where you stopped. The account this session was using ran out of usage in the middle of your turn, so the session was moved to another account. Nothing else changed."
 
 # Turtle draws a menu under the label in the corner of the terminal and,
 # when the user picks from it, writes the line `label-menu <item>` to the
@@ -711,6 +776,64 @@ switch_hook() {
   hook_block "Switching to $target ($(account_email "$target"))"
 }
 
+# Whether the message that ended a turn says the account is out of usage,
+# as opposed to a request being turned away for a moment. Claude Code's
+# messages for a plan's limits all say "You've hit your ... limit".
+usage_limit_message() {
+  printf '%s' "$1" | LC_ALL=C grep -qiE "hit your [^.]*limit|usage limit"
+}
+
+# Keep a short record of what `limit_hook` saw and did, since it works
+# unseen: Claude Code ignores what the hook prints.
+limit_log() {
+  mkdir -p "$accounts_dir"
+  log="$accounts_dir/limit-hook.log"
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$log"
+  if [ "$(wc -l <"$log")" -gt 300 ]; then
+    tail -n 200 "$log" >"$log.tmp" && mv "$log.tmp" "$log"
+  fi
+}
+
+# The Claude Code hook for a turn that an API error ended (StopFailure,
+# see hooks.json). If the error is that the account is out of usage, have
+# `run_as` restart the session as the next account that isn't, and tell it
+# to carry on. The model is not touched.
+limit_hook() {
+  hook_input="$(cat)"
+  [ -n "${CLAUDE_AS_CONTROL:-}" ] || exit 0
+  [ "${CLAUDE_AS_AUTO_SWITCH:-1}" != 0 ] || exit 0
+
+  current="${CLAUDE_AS_ACCOUNT:-default}"
+  error="$(hook_field error)"
+  message="$(hook_field last_assistant_message | cut -c1-160)"
+  [ "$error" = rate_limit ] && usage_limit_message "$message" || {
+    limit_log "$current: left alone ($error: $message)"
+    exit 0
+  }
+
+  mark_limited "$current"
+  target="$(next_usable_account "$current")"
+  if [ -z "$target" ]; then
+    limit_log "$current: out of usage, and no other account to move to ($message)"
+    exit 0
+  fi
+  claude="$(session_pid)" || {
+    limit_log "$current: out of usage, but the session's process wasn't found"
+    exit 0
+  }
+
+  printf '%s\n%s\n%s\nlimit\n' \
+    "$target" "$(hook_field session_id)" "$(hook_field transcript_path)" >"$CLAUDE_AS_CONTROL"
+  limit_log "$current: out of usage, moving to $target ($message)"
+
+  # End the session once Claude Code is done with this hook. It saves the
+  # conversation and restores the terminal on the way out.
+  (
+    sleep 0.5
+    kill -TERM "$claude"
+  ) >/dev/null 2>&1 &
+}
+
 [ $# -ge 1 ] || usage
 case "$1" in
   -h | --help) usage ;;
@@ -726,6 +849,7 @@ case "$1" in
   --menu) menu ;;
   --session-hook) session_hook ;;
   --switch-hook) switch_hook ;;
+  --limit-hook) limit_hook ;;
   -*) usage ;;
   *)
     case "${2:-}" in

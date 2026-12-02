@@ -103,6 +103,15 @@
             "command": "turtle-status error"
           }
         ]
+      },
+      {
+        "matcher": "rate_limit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "claude-as --limit-hook"
+          }
+        ]
       }
     ],
     "SessionEnd": [

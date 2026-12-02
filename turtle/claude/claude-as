@@ -44,10 +44,18 @@
 #
 #   claude-as <account> --cloud <task> [claude arguments...]
 #       Start a cloud session as <account>, as `claude --cloud` does, and
-#       then open its page: in the browser pane in Turtle, in your browser
-#       elsewhere. Claude Code only prints the page's address. Set
-#       CLAUDE_AS_CLOUD_OPEN to `browser` to always use your browser, or
-#       to `none` to open nothing.
+#       then show its thread in this terminal with claude-cloud, where you
+#       can read it as it works and send it messages. Claude Code itself
+#       only prints the session's address. Set CLAUDE_AS_CLOUD_OPEN to
+#       `page` to open the session's page instead (in the browser pane in
+#       Turtle, in your browser elsewhere), to `browser` to always use
+#       your browser, or to `none` to do neither.
+#
+#   claude-as <account> --cloud <session>
+#       Open a cloud session of <account> that already exists, by its id
+#       or its claude.ai/code address. Claude Code shows it in the terminal
+#       for accounts Anthropic has turned that on for. For the rest it
+#       refuses, and claude-cloud shows the thread instead.
 #
 # The account named `default` is the normal ~/.claude. Every other account
 # is a directory in $CLAUDE_ACCOUNTS_DIR, which defaults to
@@ -475,8 +483,57 @@ start_cloud() {
   # If that took a while, the session was shown in the terminal and the
   # user has just left it. Its page is for when it was not.
   [ $(($(date +%s) - start_time)) -lt 60 ] || return "$start_status"
-  open_cloud_page "$start_page" "$start_account"
-  return "$start_status"
+  if [ "$start_status" -ne 0 ]; then
+    open_cloud_page "$start_page" "$start_account"
+    return "$start_status"
+  fi
+  show_cloud "$start_page" "$start_account"
+}
+
+# Show a cloud session: its thread in this terminal with claude-cloud, or
+# its page when CLAUDE_AS_CLOUD_OPEN asks for that or there is no terminal.
+show_cloud() {
+  case "${CLAUDE_AS_CLOUD_OPEN:-}" in
+    page | browser | none) ;;
+    *)
+      if [ -t 0 ] && [ -t 1 ] && command -v claude-cloud >/dev/null 2>&1; then
+        echo
+        exec claude-cloud "$2" "$1"
+      fi
+      ;;
+  esac
+  open_cloud_page "$1" "$2"
+}
+
+# Open a cloud session that already exists. Claude Code shows one in the
+# terminal only for accounts Anthropic has turned that on for, and says so
+# when it hasn't. Then claude-cloud shows the thread.
+attach_refused='not enabled for your account'
+attach_cloud() {
+  attach_account="$1"
+  attach_target="$2"
+  shift 2
+  if ! [ -t 0 ] || ! [ -t 1 ] || ! command -v python3 >/dev/null 2>&1; then
+    run_as "$attach_account" --cloud "$attach_target" "$@"
+    return
+  fi
+  attach_log="${TMPDIR:-/tmp}/claude-as-$$.attach"
+  attach_status=0
+  if [ "$attach_account" = default ]; then
+    env -u CLAUDE_CONFIG_DIR -u CLAUDE_AS_CONTROL CLAUDE_AS_HOLD="$attach_refused" \
+      python3 -c "$pty_copy" "$attach_log" claude --cloud "$attach_target" "$@" || attach_status=$?
+  else
+    env -u CLAUDE_AS_CONTROL CLAUDE_CONFIG_DIR="$(config_dir "$attach_account")" \
+      CLAUDE_AS_HOLD="$attach_refused" \
+      python3 -c "$pty_copy" "$attach_log" claude --cloud "$attach_target" "$@" || attach_status=$?
+  fi
+  if LC_ALL=C grep -a -q "$attach_refused" "$attach_log" 2>/dev/null; then
+    rm -f "$attach_log"
+    show_cloud "https://claude.ai/code/$(cloud_session_id "$attach_target")" "$attach_account"
+    return
+  fi
+  rm -f "$attach_log"
+  return "$attach_status"
 }
 
 # Runs a command in a terminal of its own, copying what it prints to this
@@ -485,9 +542,14 @@ start_cloud() {
 # full screen program works in it. Claude Code shows a cloud session in
 # the terminal for the accounts that have that, and may for more later.
 pty_copy='
-import fcntl, os, pty, select, signal, sys, termios, tty
+import fcntl, os, pty, select, signal, sys, termios, time, tty
 
 log, command = sys.argv[1], sys.argv[2:]
+# With CLAUDE_AS_HOLD set, nothing is shown until the program has written
+# a screenful or four seconds have passed, and if it ends before that
+# having said the text in CLAUDE_AS_HOLD, nothing is shown at all.
+hold = os.environ.pop("CLAUDE_AS_HOLD", "").encode()
+shown_at = time.time() + 4
 
 def size():
     try:
@@ -522,7 +584,10 @@ seen = bytearray()
 sources = [master, 0]
 try:
     while True:
-        ready, _, _ = select.select(sources, [], [])
+        ready, _, _ = select.select(sources, [], [], 0.2 if hold else None)
+        if hold and (time.time() > shown_at or len(seen) > 4096):
+            os.write(1, bytes(seen))
+            hold = b""
         if master in ready:
             try:
                 data = os.read(master, 65536)
@@ -530,8 +595,9 @@ try:
                 data = b""
             if not data:
                 break
-            os.write(1, data)
-            if len(seen) < 262144:
+            if not hold:
+                os.write(1, data)
+            if hold or len(seen) < 262144:
                 seen += data
         if 0 in ready:
             data = os.read(0, 4096)
@@ -543,6 +609,8 @@ finally:
     if saved:
         termios.tcsetattr(0, termios.TCSADRAIN, saved)
 _, status = os.waitpid(pid, 0)
+if hold and hold not in seen:
+    os.write(1, bytes(seen))
 with open(log, "wb") as f:
     f.write(bytes(seen))
 sys.exit(os.waitstatus_to_exitcode(status))
@@ -979,7 +1047,7 @@ case "$1" in
         ;;
       --cloud)
         # With a task, this makes a session. With a session's id or
-        # address it attaches to one, which is Claude Code's to do.
+        # address it opens that one.
         case "${3:-}" in
           "" | session_* | cse_* | https://claude.ai/code/*) cloud_task="" ;;
           *) cloud_task=1 ;;
@@ -991,6 +1059,11 @@ case "$1" in
           shift 2
           config_dir "$target_account" >/dev/null
           start_cloud "$target_account" "$@"
+        elif [ -n "${3:-}" ]; then
+          target_account="$1"
+          shift 2
+          config_dir "$target_account" >/dev/null
+          attach_cloud "$target_account" "$@"
         else
           run_as "$@"
         fi

@@ -1,0 +1,867 @@
+#!/usr/bin/env python3
+"""Show a Claude Code cloud session in this terminal and send it messages.
+
+    claude-cloud <account> <session id or claude.ai/code URL>
+
+Claude Code can show a cloud session in the terminal itself
+(`claude --cloud <session>`), but Anthropic turns that on per account. This
+is for accounts that don't have it. It reads the thread by fetching the
+session's transcript every few seconds, the way `claude --teleport` does,
+and sends what you type with `claude -p <message> --cloud <session>`. The
+session keeps running in the cloud whether or not this is open.
+
+Keys: Enter sends, or refreshes when the line is empty. Ctrl+J adds a line
+break. Ctrl+C clears the line, and pressed twice on an empty line it
+leaves. Commands: /open shows the session's page, /pull brings the session
+down to this computer as a normal Claude Code session, /quit leaves.
+
+It can't answer a question the session asks with buttons, approve a plan,
+or stop a turn that is running. Use /open for those.
+
+A session that works on a GitHub repository can only be read from a
+checkout of that repository. Start this from one and it makes its own
+small copy in the temporary folder to read from, so your checkout and its
+branch are left alone.
+"""
+
+import codecs
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unicodedata
+import uuid
+
+SHARED_DIR = os.path.expanduser("~/.claude")
+ACCOUNTS_DIR = os.path.expanduser("~/.claude-accounts")
+
+# How long to wait between fetches. A fetch itself takes about five seconds.
+BUSY_GAP = 1.0
+IDLE_GAPS = (3.0, 15.0, 30.0, 60.0, 60.0, 120.0)
+# The most rows printed when the view opens. The page has the rest.
+FIRST_ROWS = 200
+
+RESET = "\033[0m"
+BOLD = "\033[1m"
+DIM = "\033[2m"
+RED = "\033[31m"
+GREEN = "\033[32m"
+CYAN = "\033[36m"
+ORANGE = "\033[38;5;208m"
+PROMPT_BG = "\033[48;5;236m"
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+SESSION_ID = re.compile(r"((?:session|cse)_[A-Za-z0-9]+)")
+CHECKOUT_OF = re.compile(r"from a checkout of ([\w.-]+/[\w.-]*\w)")
+
+
+def die(message):
+    sys.stderr.write("claude-cloud: " + message + "\n")
+    sys.exit(1)
+
+
+def config_dir(account):
+    if not account or "/" in account or account[0] in ".-":
+        die("invalid account name: " + account)
+    return SHARED_DIR if account == "default" else os.path.join(ACCOUNTS_DIR, account)
+
+
+def account_email(account):
+    name = os.path.join(config_dir(account), ".claude.json")
+    if account == "default":
+        name = os.path.expanduser("~/.claude.json")
+    try:
+        with open(name) as f:
+            return json.load(f).get("oauthAccount", {}).get("emailAddress", "")
+    except (OSError, ValueError):
+        return ""
+
+
+def clean(text):
+    """Text from the session, safe to print: no escape or control codes."""
+    out = []
+    for ch in str(text):
+        if ch in "\n\t":
+            out.append(ch)
+        elif ch == "\r":
+            continue
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co"):
+            continue
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def width(text):
+    total = 0
+    for ch in text:
+        if unicodedata.combining(ch):
+            continue
+        total += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return total
+
+
+def clip(text, limit):
+    """The start of `text`, at most `limit` columns wide."""
+    if width(text) <= limit:
+        return text
+    out, used = [], 0
+    for ch in text:
+        w = width(ch)
+        if used + w > limit - 1:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out) + "…"
+
+
+def tail(text, limit):
+    """The end of `text`, at most `limit` columns wide."""
+    if width(text) <= limit:
+        return text
+    out, used = [], 0
+    for ch in reversed(text):
+        w = width(ch)
+        if used + w > limit - 1:
+            break
+        out.append(ch)
+        used += w
+    return "…" + "".join(reversed(out))
+
+
+# ---------------------------------------------------------------- the thread
+
+
+def styled(text):
+    """Markdown, lightly: bold, code, headings and fences."""
+    lines, fenced = [], False
+    for line in text.split("\n"):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            lines.append(DIM + line + RESET)
+            continue
+        if fenced:
+            lines.append(CYAN + line + RESET)
+            continue
+        if re.match(r"#{1,6} ", line):
+            lines.append(BOLD + line.lstrip("#").strip() + RESET)
+            continue
+        line = re.sub(r"\*\*(.+?)\*\*", BOLD + r"\1" + RESET, line)
+        line = re.sub(r"`([^`]+)`", CYAN + r"\1" + RESET, line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def indent(text, first, rest="  "):
+    lines = text.split("\n")
+    return "\n".join([first + lines[0]] + [rest + l for l in lines[1:]])
+
+
+TOOL_KEYS = ("command", "file_path", "path", "pattern", "url", "query",
+             "description", "prompt", "skill", "subject")
+
+
+def tool_line(block, cols):
+    name = clean(block.get("name") or "tool")
+    given = block.get("input") or {}
+    detail = ""
+    if isinstance(given, dict):
+        for key in TOOL_KEYS:
+            if isinstance(given.get(key), str) and given[key].strip():
+                detail = clean(given[key]).strip().split("\n")[0]
+                break
+    line = BOLD + name + RESET
+    if detail:
+        line += DIM + "(" + clip(detail, max(20, cols - width(name) - 6)) + ")" + RESET
+    out = [GREEN + "● " + RESET + line]
+    if name == "AskUserQuestion" and isinstance(given, dict):
+        for question in given.get("questions") or []:
+            if not isinstance(question, dict):
+                continue
+            out.append("  " + clean(question.get("question", "")))
+            for option in question.get("options") or []:
+                if isinstance(option, dict):
+                    out.append("    - " + clean(option.get("label", "")))
+        out.append(DIM + "  The session is asking you this. Answer it on its page: /open" + RESET)
+    if name == "ExitPlanMode":
+        out.append(DIM + "  The session wants its plan approved. Do that on its page: /open" + RESET)
+    return "\n".join(out)
+
+
+def result_lines(content, cols):
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(item.get("text", ""))
+            elif isinstance(item, dict) and item.get("type") == "image":
+                parts.append("[image]")
+        content = "\n".join(parts)
+    text = clean(content or "").strip("\n")
+    if not text:
+        return DIM + "  ⎿  (no output)" + RESET
+    lines = text.split("\n")
+    shown = [clip(l, cols - 6) for l in lines[:3]]
+    out = ["  ⎿  " + shown[0]] + ["     " + l for l in shown[1:]]
+    if len(lines) > 3:
+        out.append("     … +%d lines" % (len(lines) - 3))
+    return DIM + "\n".join(out) + RESET
+
+
+def user_text(text, cols):
+    text = clean(text).strip()
+    if not text:
+        return None
+    if text.startswith("<task-notification>"):
+        found = re.search(r"<summary>(.*?)</summary>", text, re.S)
+        note = found.group(1).strip() if found else "a background task finished"
+        return DIM + "  ⎿  " + clip(note.split("\n")[0], cols - 6) + RESET
+    if text.startswith("<local-command") or text.startswith("<command-"):
+        found = re.search(r"<command-name>(.*?)</command-name>", text, re.S)
+        if not found:
+            return None
+        text = found.group(1).strip()
+    if text.startswith("<system-reminder>"):
+        return None
+    lines = text.split("\n")
+    body = ["❯ " + lines[0]] + ["  " + l for l in lines[1:]]
+    return "\n".join(PROMPT_BG + BOLD + l + " " + RESET for l in body)
+
+
+def render(row, cols):
+    """The lines to print for one row of the transcript, or None."""
+    if row.get("isSidechain") or row.get("isMeta"):
+        return None
+    kind = row.get("type")
+    message = row.get("message") or {}
+    content = message.get("content")
+    if kind == "user":
+        if isinstance(content, str):
+            return user_text(content, cols)
+        out = []
+        for block in content or []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_result":
+                out.append(result_lines(block.get("content"), cols))
+            elif block.get("type") == "text":
+                shown = user_text(block.get("text", ""), cols)
+                if shown:
+                    out.append(shown)
+            elif block.get("type") == "image":
+                out.append(PROMPT_BG + "❯ [image] " + RESET)
+        return "\n".join(out) or None
+    if kind == "assistant":
+        out = []
+        for block in content or []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text" and block.get("text", "").strip():
+                out.append(indent(styled(clean(block["text"]).strip()), "● "))
+            elif block.get("type") == "tool_use":
+                out.append(tool_line(block, cols))
+        return "\n".join(out) or None
+    if kind == "system" and row.get("level") in ("warning", "error"):
+        text = row.get("content")
+        if isinstance(text, str) and text.strip():
+            return RED + "! " + clean(text).strip() + RESET
+    return None
+
+
+def still_working(rows):
+    """True while the session's last turn has not finished."""
+    for row in reversed(rows):
+        if row.get("isSidechain") or row.get("isMeta"):
+            continue
+        kind = row.get("type")
+        message = row.get("message") or {}
+        if kind == "system" and row.get("subtype") == "stop_hook_summary":
+            return False
+        if kind == "assistant":
+            if message.get("stop_reason") in (None, "tool_use", "pause_turn"):
+                return True
+            # The answer is written after the thinking that led to it.
+            blocks = message.get("content") or []
+            return not any(isinstance(b, dict) and b.get("type") == "text" for b in blocks)
+        if kind == "user":
+            content = message.get("content")
+            if isinstance(content, str) and "[Request interrupted" in content:
+                return False
+            return True
+    return False
+
+
+# ------------------------------------------------------------------ fetching
+
+
+class Session:
+    def __init__(self, account, session, start_dir):
+        self.account = account
+        self.session = session
+        self.start_dir = start_dir
+        self.env = dict(os.environ)
+        self.env.pop("CLAUDE_AS_CONTROL", None)
+        self.env.pop("CLAUDE_CONFIG_DIR", None)
+        if account != "default":
+            self.env["CLAUDE_CONFIG_DIR"] = config_dir(account)
+        base = os.path.realpath(tempfile.gettempdir())
+        self.cache = os.path.join(base, "turtle-claude-cloud-%d" % os.getuid())
+        self.work = os.path.join(self.cache, "plain")
+        os.makedirs(self.work, mode=0o700, exist_ok=True)
+        self.used = [self.work]
+        self.repo = None
+        self.proc = None
+        self.fetch_id = None
+        self.errors = None
+
+    def project_dir(self, work=None):
+        encoded = re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(work or self.work))
+        return os.path.join(config_dir(self.account), "projects", encoded)
+
+    def start_fetch(self):
+        self.fetch_id = str(uuid.uuid4())
+        self.errors = tempfile.TemporaryFile()
+        self.proc = subprocess.Popen(
+            ["claude", "--teleport", self.session, "--session-id", self.fetch_id,
+             "--settings", '{"disableAllHooks":true}', "--strict-mcp-config",
+             "-p", "/cost"],
+            cwd=self.work, env=self.env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=self.errors, start_new_session=True)
+
+    def fetching(self):
+        return self.proc is not None
+
+    def finish_fetch(self):
+        """Once the fetch has ended: (rows, None) or (None, error text)."""
+        if self.proc is None or self.proc.poll() is None:
+            return None
+        status = self.proc.returncode
+        self.proc = None
+        self.errors.seek(0)
+        said = self.errors.read().decode("utf-8", "replace")
+        self.errors.close()
+        name = os.path.join(self.project_dir(), self.fetch_id + ".jsonl")
+        rows = None
+        try:
+            with open(name, encoding="utf-8", errors="replace") as f:
+                rows = []
+                for line in f:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and row.get("remoteSourced"):
+                        rows.append(row)
+        except OSError:
+            pass
+        try:
+            os.remove(name)
+        except OSError:
+            pass
+        if rows is not None:
+            return rows, None
+        said = clean(said).strip() or "claude exited with %d" % status
+        return None, said
+
+    def stop(self):
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+            except OSError:
+                pass
+        for work in self.used:
+            project = self.project_dir(work)
+            for name in (os.path.join(project, "memory"), project):
+                try:
+                    os.rmdir(name)
+                except OSError:
+                    pass
+        if self.repo:
+            shutil.rmtree(self.repo, ignore_errors=True)
+
+    def use_repo(self, wanted):
+        """Read from a copy of the checkout this was started in, if that is
+        a checkout of `wanted` (owner/name). Returns an error text or None."""
+        def git(*args, cwd=None):
+            return subprocess.run(("git",) + args, cwd=cwd, capture_output=True,
+                                  text=True, stdin=subprocess.DEVNULL)
+
+        top = git("rev-parse", "--show-toplevel", cwd=self.start_dir)
+        if top.returncode != 0:
+            return ("this session works on %s. Start claude-cloud from a checkout of it."
+                    % wanted)
+        top = top.stdout.strip()
+        origin = git("remote", "get-url", "origin", cwd=top).stdout.strip()
+        if not re.search(r"[:/]%s(\.git)?/?$" % re.escape(wanted), origin, re.I):
+            return ("this session works on %s, and this folder is a checkout of something "
+                    "else. Start claude-cloud from a checkout of %s." % (wanted, wanted))
+        copy = os.path.join(self.cache, "%s-%d" % (self.session, os.getpid()))
+        shutil.rmtree(copy, ignore_errors=True)
+        steps = (
+            (("clone", "--quiet", "--shared", "--no-checkout", top, copy), None),
+            (("remote", "set-url", "origin", origin), copy),
+            (("sparse-checkout", "set", "--no-cone", "/.gitignore"), copy),
+            (("checkout", "--quiet", "--detach"), copy),
+        )
+        for args, cwd in steps:
+            done = git(*args, cwd=cwd)
+            if done.returncode != 0:
+                shutil.rmtree(copy, ignore_errors=True)
+                return "couldn't make a copy of the checkout to read from: " + \
+                    clean(done.stderr).strip()
+        self.repo = copy
+        self.work = copy
+        self.used.append(copy)
+        return None
+
+    def send(self, text):
+        return subprocess.Popen(
+            ["claude", "-p", text, "--cloud", self.session],
+            cwd=self.work, env=self.env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+
+
+# ------------------------------------------------------------------ the view
+
+
+class View:
+    def __init__(self, session):
+        self.s = session
+        self.fd = sys.stdin.fileno()
+        self.saved = termios.tcgetattr(self.fd)
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.pending = ""        # typed text not yet understood (half an escape)
+        self.pasting = False
+        self.line = ""
+        self.footer = 0          # rows the footer takes on screen now
+        self.footer_text = None
+        self.seen = set()
+        self.rows = []
+        self.loaded = False
+        self.working = False
+        self.sending = []        # (process, text, rows known when it was sent)
+        self.awaiting = None     # row count a sent message has to get past
+        self.note = "Loading the session…"
+        self.note_until = 0
+        self.problem = None
+        self.next_fetch = 0
+        self.idle_step = 0
+        self.changed_at = time.time()
+        self.fetched_at = None
+        self.interrupts = 0
+        self.resized = False
+        self.done = False
+        self.parting = None
+        self.pull = False
+        self.echoed = []         # messages sent from here, already on screen
+        self.turn_started = time.time()
+
+    # -- terminal
+
+    def cols(self):
+        return max(20, shutil.get_terminal_size((80, 24)).columns)
+
+    def raw(self):
+        mode = termios.tcgetattr(self.fd)
+        mode[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG | termios.IEXTEN)
+        mode[0] &= ~(termios.IXON | termios.ICRNL)
+        mode[6][termios.VMIN] = 0
+        mode[6][termios.VTIME] = 0
+        termios.tcsetattr(self.fd, termios.TCSADRAIN, mode)
+        sys.stdout.write("\033[?2004h")
+        sys.stdout.flush()
+
+    def restore(self):
+        try:
+            self.erase_footer()
+            sys.stdout.write("\033[?2004l")
+            sys.stdout.flush()
+            termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
+        except (OSError, termios.error):
+            pass
+
+    def erase_footer(self):
+        if self.footer:
+            if self.footer > 1:
+                sys.stdout.write("\033[%dA" % (self.footer - 1))
+            sys.stdout.write("\r\033[J")
+            self.footer = 0
+            self.footer_text = None
+
+    def status(self):
+        now = time.time()
+        if self.problem:
+            return RED + self.problem + RESET
+        if self.note and (not self.note_until or now < self.note_until):
+            if not self.note_until:
+                frame = SPINNER[int(now * 8) % len(SPINNER)]
+                return ORANGE + frame + " " + RESET + DIM + self.note + RESET
+            return DIM + self.note + RESET
+        if self.sending or self.awaiting is not None:
+            frame = SPINNER[int(now * 8) % len(SPINNER)]
+            return ORANGE + frame + " " + RESET + DIM + "Sending…" + RESET
+        if self.working:
+            frame = SPINNER[int(now * 8) % len(SPINNER)]
+            return (ORANGE + frame + " Working… " + RESET + DIM +
+                    "%ds · runs in the cloud · updates every few seconds" %
+                    int(now - self.turn_started) + RESET)
+        when = time.strftime("%H:%M:%S", time.localtime(self.fetched_at)) \
+            if self.fetched_at else "never"
+        return DIM + "Cloud session · read at %s · Enter refreshes · /open /pull /quit" \
+            % when + RESET
+
+    def draw_footer(self):
+        cols = self.cols()
+        status = self.status()
+        shown = self.line.replace("\n", "⏎")
+        text = (status, tail(shown, cols - 4))
+        if text == self.footer_text and self.footer and not self.resized:
+            return
+        self.erase_footer()
+        plain = re.sub(r"\033\[[0-9;]*m", "", status)
+        if width(plain) > cols - 1:
+            status = DIM + clip(plain, cols - 1) + RESET
+        sys.stdout.write(status + "\n" + BOLD + "❯ " + RESET + text[1])
+        sys.stdout.flush()
+        self.footer = 2
+        self.footer_text = text
+        self.resized = False
+
+    def say(self, text):
+        """Print lines above the footer."""
+        self.erase_footer()
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+
+    def flash(self, text, seconds=6):
+        self.note = text
+        self.note_until = time.time() + seconds
+
+    # -- the session
+
+    def take(self, rows):
+        cols = self.cols()
+        fresh = [r for r in rows if r.get("uuid") not in self.seen]
+        if not self.loaded:
+            hidden = 0
+            if len(fresh) > FIRST_ROWS:
+                hidden = len(fresh) - FIRST_ROWS
+                for row in fresh[:hidden]:
+                    self.seen.add(row.get("uuid"))
+                fresh = fresh[hidden:]
+            if hidden:
+                self.say(DIM + "… %d earlier rows are on the session's page (/open)."
+                         % hidden + RESET + "\n")
+            self.loaded = True
+            self.note = None
+        out = []
+        for row in fresh:
+            self.seen.add(row.get("uuid"))
+            said = (row.get("message") or {}).get("content")
+            if row.get("type") == "user" and isinstance(said, str) and \
+                    said.strip() in self.echoed:
+                self.echoed.remove(said.strip())
+                continue
+            shown = render(row, cols)
+            if shown:
+                out.append(shown)
+        if out:
+            # A tool's result sits right under the tool.
+            text = out[0]
+            for shown in out[1:]:
+                text += ("\n" if shown.startswith(DIM + "  ⎿") else "\n\n") + shown
+            self.say(text + "\n")
+        if fresh:
+            self.changed_at = time.time()
+            self.idle_step = 0
+        self.rows = rows
+        if self.awaiting is not None and len(rows) > self.awaiting:
+            self.awaiting = None
+        working = still_working(rows)
+        if working and not self.working:
+            self.turn_started = time.time()
+        self.working = working
+        self.fetched_at = time.time()
+
+    def failed(self, said):
+        low = said.lower()
+        wanted = CHECKOUT_OF.search(said)
+        if wanted and not self.s.repo:
+            problem = self.s.use_repo(wanted.group(1))
+            if problem:
+                self.leave("claude-cloud: " + problem)
+            return
+        if "session not found" in low:
+            self.leave("claude-cloud: the '%s' account has no session %s. A cloud session "
+                       "belongs to the account that started it." %
+                       (self.s.account, self.s.session))
+            return
+        if "/login" in low or "not logged in" in low or "authentication" in low:
+            self.leave("claude-cloud: the '%s' account is signed out. Sign it in with: "
+                       "claude-as %s" % (self.s.account, self.s.account))
+            return
+        if not self.loaded:
+            self.leave("claude-cloud: couldn't read the session.\n" + said[-600:])
+            return
+        self.flash("Couldn't read the session just now: " + said.split("\n")[-1][:120], 15)
+
+    def leave(self, message=None):
+        self.done = True
+        self.parting = message
+
+    def schedule(self):
+        if self.working or self.sending or self.awaiting is not None:
+            # A session that has shown nothing new for a while is waiting on
+            # something this view can't see. Stop hammering it.
+            quiet = time.time() - self.changed_at
+            gap = BUSY_GAP if quiet < 300 else 15.0
+        else:
+            gap = IDLE_GAPS[min(self.idle_step, len(IDLE_GAPS) - 1)]
+            self.idle_step += 1
+        self.next_fetch = time.time() + gap
+
+    def submit(self):
+        text = self.line.strip()
+        self.line = ""
+        if not text:
+            self.next_fetch = 0
+            self.idle_step = 0
+            if not self.s.fetching():
+                self.flash("Refreshing…", 5)
+            return
+        command = text.lower()
+        if command in ("/quit", "/exit", "/q"):
+            self.leave()
+            return
+        if command == "/open":
+            self.open_page()
+            return
+        if command == "/pull":
+            self.leave()
+            self.pull = True
+            return
+        if command in ("/help", "/?"):
+            self.say(DIM + "Enter sends, or refreshes on an empty line. Ctrl+J adds a line "
+                     "break.\n/open shows the session's page. /pull brings it down to this "
+                     "computer. /quit leaves.\nThe session keeps running in the cloud "
+                     "either way." + RESET + "\n")
+            return
+        cols = self.cols()
+        self.say(user_text(text, cols) + "\n")
+        self.echoed.append(text)
+        self.sending.append((self.s.send(text), text, len(self.rows)))
+        self.changed_at = self.turn_started = time.time()
+
+    def open_page(self):
+        url = "https://claude.ai/code/" + self.s.session
+        opener = None
+        if os.environ.get("TURTLE_EVENTS") and shutil.which("turtle-browser"):
+            done = subprocess.run(["turtle-browser", "open", url],
+                                  stdin=subprocess.DEVNULL, capture_output=True)
+            if done.returncode == 0:
+                self.flash("Opened it in the browser pane.")
+                return
+        for name in ("open", "xdg-open"):
+            if shutil.which(name):
+                opener = name
+                break
+        if not opener:
+            self.say(url + "\n")
+            return
+        subprocess.run([opener, url], stdin=subprocess.DEVNULL, capture_output=True)
+        self.flash("Opened it in your browser.")
+
+    def check_sends(self):
+        for item in list(self.sending):
+            proc, text, known = item
+            if proc.poll() is None:
+                continue
+            self.sending.remove(item)
+            said = clean(proc.stdout.read().decode("utf-8", "replace")).strip()
+            if proc.returncode == 0:
+                self.awaiting = known
+                self.changed_at = time.time()
+                self.next_fetch = 0
+            else:
+                self.say(RED + "! That message was not sent.\n  " +
+                         (said.split("\n")[-1] if said else "claude exited with %d"
+                          % proc.returncode) + RESET + "\n")
+                self.line = self.line or text
+                if text in self.echoed:
+                    self.echoed.remove(text)
+
+    # -- typing
+
+    def typed(self, data):
+        self.pending += data
+        while self.pending:
+            if self.pasting:
+                end = self.pending.find("\033[201~")
+                if end < 0:
+                    # Keep the last few characters back: they may be the
+                    # start of the marker that ends the paste.
+                    keep = min(len(self.pending), 5)
+                    self.line += self.paste_text(self.pending[:len(self.pending) - keep])
+                    self.pending = self.pending[len(self.pending) - keep:]
+                    return
+                self.line += self.paste_text(self.pending[:end])
+                self.pending = self.pending[end + 6:]
+                self.pasting = False
+                continue
+            ch = self.pending[0]
+            if ch == "\033":
+                if self.pending.startswith("\033[200~"):
+                    self.pending = self.pending[6:]
+                    self.pasting = True
+                    continue
+                found = re.match(r"\033(\[[0-9;?<>=]*[ -/]*[@-~]|O.|[^\[O])", self.pending)
+                if found:
+                    self.pending = self.pending[found.end():]
+                    continue
+                if len(self.pending) < 8 and re.match(r"\033(\[[0-9;?<>=]*[ -/]*|O)?$",
+                                                      self.pending):
+                    return  # the rest of it hasn't arrived
+                self.pending = self.pending[1:]
+                continue
+            self.pending = self.pending[1:]
+            if ch != "\x03":
+                self.interrupts = 0
+            if ch in "\r":
+                self.submit()
+            elif ch == "\n":
+                self.line += "\n"
+            elif ch in "\x7f\x08":
+                self.line = self.line[:-1]
+            elif ch == "\x15":
+                self.line = ""
+            elif ch == "\x17":
+                self.line = re.sub(r"\S*\s*$", "", self.line)
+            elif ch == "\x03":
+                if self.line:
+                    self.line = ""
+                else:
+                    self.interrupts += 1
+                    if self.interrupts > 1:
+                        self.leave()
+                    else:
+                        self.flash("Press Ctrl+C again to leave. The session keeps "
+                                   "running in the cloud.", 4)
+            elif ch == "\x04":
+                if not self.line:
+                    self.leave()
+            elif ch == "\x0c":
+                sys.stdout.write("\033[2J\033[H")
+                self.footer = 0
+                self.footer_text = None
+            elif ch == "\t":
+                self.line += " "
+            elif ch >= " " and unicodedata.category(ch) not in ("Cc", "Cs"):
+                self.line += ch
+
+    def paste_text(self, text):
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        return "".join(c for c in text
+                       if c == "\n" or (c >= " " and unicodedata.category(c) != "Cc")
+                       or c == "\t").replace("\t", " ")
+
+    # -- the loop
+
+    def run(self):
+        self.raw()
+        try:
+            self.s.start_fetch()
+            while not self.done:
+                self.draw_footer()
+                try:
+                    ready, _, _ = select.select([self.fd], [], [], 0.15)
+                except InterruptedError:
+                    ready = []
+                if ready:
+                    data = os.read(self.fd, 65536)
+                    if not data:
+                        self.leave()
+                        break
+                    self.typed(self.decoder.decode(data))
+                elif self.pending and not self.pasting:
+                    # An Escape that nothing followed.
+                    self.pending = ""
+                self.check_sends()
+                finished = self.s.finish_fetch()
+                if finished is not None:
+                    rows, said = finished
+                    if rows is not None:
+                        self.problem = None
+                        self.take(rows)
+                    else:
+                        self.failed(said)
+                    self.schedule()
+                    if self.s.repo and not self.loaded and not self.done:
+                        self.next_fetch = 0
+                if not self.s.fetching() and not self.done and time.time() >= self.next_fetch:
+                    self.s.start_fetch()
+        finally:
+            self.restore()
+            self.s.stop()
+        if self.parting:
+            sys.stderr.write(self.parting + "\n")
+            return 1
+        return 0
+
+
+def main():
+    args = sys.argv[1:]
+    if len(args) != 2 or args[0].startswith("-"):
+        sys.stderr.write(__doc__)
+        return 2
+    account, target = args
+    found = SESSION_ID.search(target)
+    if not found:
+        die("that is not a cloud session id or a claude.ai/code URL: " + target)
+    session = found.group(1)
+    if not os.path.isdir(config_dir(account)):
+        die("there is no account named '%s'. See them with: claude-as --list" % account)
+    if not shutil.which("claude"):
+        die("claude is not on PATH")
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        die("this needs a terminal")
+
+    start_dir = os.getcwd()
+    view = View(Session(account, session, start_dir))
+    email = account_email(account)
+    sys.stdout.write(
+        BOLD + ORANGE + "✻ " + RESET + BOLD + "Cloud session" + RESET + DIM +
+        " · " + (clean(email) or account) + "\n  https://claude.ai/code/" + session +
+        "\n  It runs in the cloud. This shows its thread and sends what you type." +
+        RESET + "\n\n")
+    sys.stdout.flush()
+
+    def on_signal(number, frame):
+        view.leave()
+
+    def on_resize(number, frame):
+        view.resized = True
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGHUP, on_signal)
+    signal.signal(signal.SIGWINCH, on_resize)
+
+    status = view.run()
+    if view.pull:
+        os.chdir(start_dir)
+        os.execvp("claude-as", ["claude-as", account, "--from-cloud", session,
+                                "--owner", account])
+    if status == 0:
+        sys.stdout.write(DIM + "The session keeps running in the cloud. Come back with: "
+                         "claude-cloud %s %s" % (account, session) + RESET + "\n")
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -477,7 +477,7 @@ desktop app asks in its new session bar:
 |---|---|
 | Folder | Where the session works. The list is the folders Claude Code has been used in, most recent first. Type to search it, or type a path. |
 | Account | Which `claude-as` account runs it. |
-| Runs on | This computer; this computer with Remote Control, where the session is in the terminal and claude.ai and the phone app can open it too; or a cloud session, which then asks for a task. |
+| Runs on | This computer; this computer with Remote Control, where the session is in the terminal and claude.ai and the phone app can open it too; or a cloud session, which then asks for a task and shows its thread in the terminal. |
 | Conversation | A new one, or the most recent one in the folder. |
 | Computer use | Whether Claude may see the screen and work in the apps on it. Claude Code keeps this per folder and account. The form shows what it has now and, if you change it, sends `/mcp enable computer-use` or `/mcp disable computer-use` as the session's first input. |
 | Chrome | Whether the session gets the Claude in Chrome tools. |
@@ -495,17 +495,59 @@ keybind = chain=goto_split:next
 Computer use in Claude Code is macOS only and needs a Pro, Max or Ultra
 plan. Only one session can control the screen at a time.
 
-A cloud session does not run in the terminal. `claude --cloud` makes it,
-prints its address and exits, and attaching a terminal to one is not open
-to every account yet: Claude Code says "Attaching to an existing cloud
-session is not enabled for your account". For a session that is in the
-terminal and on claude.ai both, choose Remote Control, which needs this
-computer to stay on. So `claude-as <account> --cloud <task>`, which is
-what the form runs, opens the session's page afterwards: in the browser
-pane in Turtle, in your browser elsewhere. The pane keeps its own sign-in
-to claude.ai, and shows a session only while signed in as the account that
-started it. `CLAUDE_AS_CLOUD_OPEN=browser` always uses your browser, and
-`none` opens nothing.
+A cloud session runs on claude.ai, not on this computer. `claude --cloud`
+makes one, prints its address and exits. Claude Code can show a cloud
+session in the terminal, but Anthropic turns that on per account, and
+where it is off Claude Code says "Attaching to an existing cloud session
+is not enabled for your account". So `claude-as <account> --cloud <task>`,
+which is what the form runs, makes the session and then shows it with
+`claude-cloud`.
+
+### A cloud session in the terminal
+
+```sh
+# Open a cloud session that already exists
+claude-as work --cloud session_01AbC...
+claude-as work --cloud https://claude.ai/code/session_01AbC...
+
+# The viewer by itself
+claude-cloud work session_01AbC...
+```
+
+`claude-as <account> --cloud <session>` tries Claude Code's own view first
+and falls back to `claude-cloud` when the account doesn't have it.
+
+`claude-cloud` prints the session's thread and keeps it up to date: your
+messages, Claude's replies, each tool call with the first lines of its
+result. Type a message and press Enter to send it. Enter on an empty line
+refreshes, Ctrl+J adds a line break, and Ctrl+C twice leaves. The session
+keeps running in the cloud after you leave.
+
+| Command | What it does |
+|---|---|
+| `/open` | Shows the session's page, in the browser pane in Turtle and in your browser elsewhere. |
+| `/pull` | Brings the session down to this computer as a normal Claude Code session, as `--from-cloud` does. |
+| `/quit` | Leaves. |
+
+It is a reader, not Claude Code's own screen. It gets the thread by
+fetching the session's transcript, which takes about five seconds, so what
+you see is a few seconds behind. It fetches again and again while the
+session works, and every minute or two while it is idle. Fetching and
+sending use no model turns of their own. It can't answer a question the
+session asks with buttons, approve a plan or stop a running turn: use
+`/open` for those.
+
+A session that works on a GitHub repository can only be read from a
+checkout of that repository, so start `claude-cloud` there. It reads
+through a small copy of the checkout that it makes in the temporary folder
+and removes when it leaves. Your checkout and its branch are not touched.
+
+Set `CLAUDE_AS_CLOUD_OPEN=page` to have `--cloud` open the session's page
+instead of the viewer, `browser` to always use your browser for that, and
+`none` to do neither. The browser pane keeps its own sign-in to claude.ai
+and shows a session only while signed in as the account that started it.
+For a session that is a real Claude Code screen here and is on claude.ai
+too, choose Remote Control, which needs this computer to stay on.
 
 ## Building
 
